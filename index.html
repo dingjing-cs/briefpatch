@@ -30,11 +30,16 @@
       <p class="fine" data-zh="使用自己的项目时，启动参数改为 --repo 项目路径。只会使用 HEAD 已提交的文件。">For your own project, start the relay with --repo PATH. Only committed files from HEAD are used.</p>
     </form>
     <div id="desk" hidden>
-      <div id="notice" hidden data-zh="本机示例 · 只运行固定任务，不调用 Codex，也不改动你的项目。">Local demo · This fixed example runs without Codex. No files in your project change.</div>
+      <div id="notice" hidden data-zh="本机示例 · 不调用 Codex。生成补丁后，打开「代码改动」可继续第二轮。">Local demo · No model calls. Generate a patch, then open Changes to try a second round.</div>
       <div class="bench">
         <section class="left">
           <h2><label for="brief" data-zh="Gemini 的方案">Gemini brief</label></h2>
           <p id="hint">Paste a plan or open a selection from Gemini. Edit it before sending.</p>
+          <div id="continuation" hidden>
+            <strong id="basedon"></strong>
+            <button id="detach" class="link" data-zh="移除补丁">Remove patch</button>
+            <div data-zh="新副本将包含这份补丁。请填写本轮任务，最终只应用合并后的补丁。">The new snapshot will include this patch. Give the next instruction below. Apply only the combined result.</div>
+          </div>
           <textarea id="brief" spellcheck="false" placeholder="What should Codex do in this snapshot?" maxlength="16000"></textarea>
           <aside><span id="count"></span><button id="reset" class="link" data-zh="清空">Clear</button></aside>
           <div class="bottom">
@@ -53,6 +58,7 @@
             <button id="difftab" data-zh="代码改动" aria-pressed="false" disabled>Changes</button>
             <span role="status" id="status">Ready</span>
           </div>
+          <div id="patchnotice" role="status" hidden></div>
           <div class="result" id="empty">
             <img src="fold.svg" alt="">
             <h2 data-zh="先检查，再分享">Review before sharing</h2>
@@ -68,6 +74,7 @@
             <button id="check" class="link">Check against checkout</button>
             <span id="outcome" role="status"></span>
           </div>
+          <button class="secondary" id="continue" hidden data-zh="基于这份补丁继续修改">Continue from this patch</button>
           <aside id="meta" aria-live="polite"></aside>
           <div class="outputs">
             <button class="secondary" id="download" data-zh="保存补丁" disabled>Save patch</button>
@@ -78,7 +85,7 @@
         </section>
       </div>
       <p role="alert" id="error"></p>
-      <footer data-zh="仅使用已提交的文件。本机服务在内存中保留最近四次任务。请在新任务开始前保存自己的编辑。">Runs use committed files only. This relay holds the last four runs in memory. Save edits before starting over.</footer>
+      <footer data-zh="每次使用独立副本。只有主动选择继续修改时才带入补丁。本机服务在内存中保留最近四次任务。">Each run starts in a fresh snapshot. Only an explicit follow-up carries a patch forward. The relay holds the last four runs in memory.</footer>
     </div>
   </main>
 </body>

@@ -24,11 +24,11 @@ Open [the local desk](http://127.0.0.1:47291/), paste the pairing key from your 
 +    return "Hello, " + (name.strip() or "Guest")
 ```
 
-Choose **Check against sample** to test the patch in a second fresh copy. Try **Review only** to see an answer without edits. Switch languages in the header at any time. The desk leaves task text, replies and diffs in their original language. Stop the relay with Ctrl+C before switching to a real project.
+Choose **Check against sample** to try the patch in a fresh copy. Then click **Continue from this patch → Run second example**. The second step adds tests. Open **Changes** to see both `greet.py` and `test_greet.py` in one patch. Switch languages in the header at any time. Stop the relay with Ctrl+C before switching to a real project.
 
 ## Work on a project
 
-Install the [Codex CLI](https://developers.openai.com/codex/cli/) and authenticate locally. Confirm that `codex exec --help` supports `--ignore-user-config`, `--ephemeral`, `--sandbox` and `--output-last-message`. A live run uses your Codex account or API quota. The relay needs the root directory of a trusted Git checkout with a commit.
+Install the [Codex CLI](https://developers.openai.com/codex/cli/) and authenticate locally. Confirm that `codex exec --help` supports `--ignore-user-config`, `--ephemeral`, `--sandbox` and `--output-last-message`. Try [the command check](#check-the-cli-before-a-live-run) first, especially on Windows. A live run uses your Codex account or API quota. The relay needs the root directory of a trusted Git checkout with a commit.
 
 ```sh
 python relay.py --repo "/path/to/project" --allow-patch
@@ -39,7 +39,7 @@ Omit `--allow-patch` to enforce review-only runs. If your system uses `python3`,
 1. In Gemini, ask for a plan and acceptance criteria. Paste the relevant part into the desk, or use the optional extension below.
 2. Verify the repository and revision displayed at the top. Remove anything you do not want sent to Codex. Choose **Review only** or **Generate a patch**, then **Send to Codex**.
 3. Inspect **Codex reply** and **Changes**. Edit the reply, then copy it to your chat. The extension can also insert an unsent draft in the original Gemini tab. Neither path posts a message.
-4. Under **Changes**, select **Check against checkout** to compare the patch with your current working tree. The relay reports a moved HEAD, a Git rejection, a successful check with local changes, or a clean check. It never applies the patch.
+4. Under **Changes**, select **Check against checkout** to compare the patch with your current working tree. The relay reports a moved HEAD, a Git rejection, a successful check with local changes, or a clean check. The check leaves your working tree untouched.
 5. Save the patch if you want it. Inspect the full file, especially binary changes. From a clean checkout at the displayed revision, check it again before applying.
 
 ```sh
@@ -48,9 +48,19 @@ git apply --check /path/to/briefpatch.patch
 git apply /path/to/briefpatch.patch
 ```
 
-The demo patch applies only to its sample. For a second real run, commit any changes you want the next snapshot to include, then reconnect. Each run starts fresh.
+Substitute the downloaded filename, which includes a short run ID. Demo patches apply only to the sample.
 
 The optional check runs [git status with optional locks disabled](https://git-scm.com/docs/git-status#_background_refresh) and [git apply --check](https://git-scm.com/docs/git-apply) on the relay machine. Local changes include unrelated staged, unstaged or visible untracked files. Ignored files and submodule status are excluded from that indicator. The relay disables global Git configuration, hooks and automatic line-ending conversion for its commands. Settings in your terminal may differ. The result reflects a single check and can become stale. It tells you nothing about whether the code works.
+
+## Continue a patch
+
+Suppose the first run fixes a bug and Gemini suggests one more test. Review the full patch, downloading it if the preview is shortened. Only reuse changes you trust, especially new scripts, configuration and repository instructions.
+
+1. In the **same desk**, choose **Changes → Continue from this patch**. Check the short run ID above the brief. Paste the new instruction. Use **Remove patch** to go back to a fresh task.
+2. Confirm the follow-up. The relay replays the selected patch in a fresh copy of the same commit, then asks Codex to work there. The old conversation, shell session and edited reply are left behind. A new tab opened from Gemini always starts independently.
+3. Review the combined diff against the original commit. It may undo earlier edits. Apply just the last patch once. **No patch** means Git found no net change. **Unchanged** means the patch bytes match the previous run.
+
+Only a retained patch from this relay can be used. A missing run, moved commit or failed replay stops the follow-up before Codex starts. Keep copies of any results you need.
 
 ## Optional Chrome extension
 
@@ -68,18 +78,36 @@ The extension uses [context menus](https://developer.chrome.com/docs/extensions/
 
 If polling stops after the relay accepts a job, click **Recover this tab’s run**. Recovery only reads the saved result. It will not start Codex again. A fresh desk can also **Load latest run from this relay**. Check the run ID, mode and commit before using any output. Replies you edited locally cannot be restored from the relay.
 
-Each paired tab can read results on that relay. A new Gemini selection does not load an unrelated response. Recovered results support copying and downloading only. If a submission was interrupted before a run ID appeared, check the latest result in a fresh desk before submitting again.
+Each paired tab can read results on that relay. A new Gemini selection does not load an unrelated response. Recovered patches at the current commit can be used for follow-ups, with draft insertion disabled. If a submission was interrupted before a run ID appeared, check the latest result in a fresh desk before submitting again.
 
 ## Protocol and limits
 
 - The Python server binds to IPv4 loopback. Its static files are public locally. API requests need the random pairing key as a bearer token. Do not port-forward this service or share the key. Restart to rotate it. Disconnect clears the key in the current page and extension session, but cannot revoke other open tabs.
-- The desk fetches `GET /info`, then posts a JSON object containing only `brief`, `mode` and `base` to `POST /run`. One job runs at a time. The desk polls `GET /result/{id}` and retrieves raw patch bytes from `GET /patch/{id}`. `GET /latest` retrieves the latest run on request. Keep the relay and extension on the same version.
+- The desk fetches `GET /info`, then posts `brief`, `mode` and `base` to `POST /run`. Only patch mode accepts an optional `parent` run ID. No path, patch contents or CLI flags can be supplied by the page. One job runs at a time. The desk polls `GET /result/{id}` and retrieves raw patch bytes from `GET /patch/{id}`. `GET /latest` retrieves the latest run on request. Keep the relay and extension on the same version.
 - The relay holds the four most recent runs in memory, including any active run. Starting a fifth evicts the oldest. Each desk saves a recovery ID in tab session storage when available. Disconnect clears that tab's reference. Closing a tab does not cancel a task. Stop the relay to clear its in-memory results. Save patches and local edits separately.
 - On request, `GET /check/{id}` checks the retained patch for that run. It only accepts the run ID and returns that ID plus a short status. File contents, paths and Git diagnostics from the working tree stay off the page. A check does not start Codex.
 - [Codex exec](https://developers.openai.com/codex/noninteractive/) receives the brief via standard input and writes its last message to a temporary file. Review requests the read-only sandbox. Patch mode requests workspace-write. The relay does not load user config or enable full access. It removes the clone's remote and never applies a patch to your original checkout.
 - **Use trusted inputs.** A clone is a working copy, not a virtual machine. Codex can process committed content, including repository instructions, and send context to its provider. Never use a repository containing secrets. The CLI sandbox, filesystem permissions and host environment still matter. Keep the relay on a single-user machine.
 - The snapshot omits uncommitted changes, submodule contents, initialized LFS assets and build dependencies. Git ignores new ignored files. The CLI timeout is 15 minutes. Results are held in memory with limits of 16,000 brief characters, 128 KB of response and 4 MB of patch. The browser previews at most 80,000 characters and 1,600 lines.
 - If pairing fails, check the terminal and use the new key after a restart. For a failed Codex process check `codex login status`, supported flags and sandbox availability. A custom provider set only in the user config will not be loaded.
+
+## Check the CLI before a live run
+
+```sh
+python -B smoke_cli.py
+python -B smoke_cli.py --check-tools
+```
+
+The first test checks prompt transport and replies. The second also asks the installed CLI to read a fixture, create a text file and append a line in a follow-up run. It verifies both patches in clean copies. The fixture uses a temporary home and a local Responses server with fixed commands. It requires a CLI that exposes a supported shell tool. It cannot test an online model or Gemini.
+
+On Windows, check the [official sandbox guide](https://learn.chatgpt.com/docs/windows/windows-sandbox). The relay skips saved user configuration and requests no interactive approvals. You can explicitly select a supported Windows sandbox implementation for a run with `--windows-sandbox` on **both** commands below. Use a backend already available and permitted on your device. There is no automatic fallback.
+
+```powershell
+python -B smoke_cli.py --check-tools --windows-sandbox mxc
+python relay.py --repo "D:\work\example" --allow-patch --windows-sandbox mxc
+```
+
+The other choices are `elevated` for provisioned systems and `unelevated` for the legacy restricted token. The latter has weaker network isolation and cannot enforce denied read paths. Use only trusted inputs. On one Windows test host with CLI 0.180.0-alpha.5.1, the default transport passed but commands reported approval errors. The explicit restricted-token check passed all three steps. This is a local compatibility result. If the check fails, resolve the sandbox or CLI issue before using real files.
 
 ## Development
 
@@ -90,7 +118,7 @@ node --test test_selection.cjs test_desk.cjs
 
 The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension against a fake Chrome API and simulated editors. It also covers interrupted polling, mismatched IDs and late replies after disconnect. It cannot check the current Gemini layout.
 
-With Codex installed, run `python -B smoke_cli.py` for a separate compatibility check. It sends both modes through the installed CLI with an empty temporary home and a loopback Responses fixture. It checks prompt transport and UTF-8 replies without asking a model to edit files. For a live test, start with a tiny repository and ask for one documented change. Confirm that the original working tree is untouched and that the downloaded patch passes `git apply --check`.
+For a live test, start with a tiny repository and ask for one documented change. Confirm that the original working tree is untouched and that the downloaded patch passes `git apply --check`.
 
 Issues with a minimal reproduction are welcome. Include the OS and CLI versions and remove any keys, proprietary files and private conversations.
 

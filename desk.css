@@ -52,7 +52,12 @@ pre,code {font-family:"Cascadia Mono",Consolas,monospace;font-size:14px}
 #diff span {display:block;width:max-content;min-width:100%;padding:0 10px;min-height:1.65em}
 #preflight {margin-top:10px;background:var(--paper);padding:9px 12px;font-size:14px;color:var(--quiet);border-radius:6px}
 #check {margin-right:8px}
+#continue {margin-top:10px;align-self:flex-start}
+#continuation {margin:0 0 12px;padding:10px 12px;background:#fff5d6;border-left:4px solid var(--yellow);font-size:14px}
+#continuation div {margin-top:5px}
+#detach {margin-left:12px;text-decoration:underline}
 #outcome.warn {color:#8c4310}
+#patchnotice {color:#753907;background:#fff5d6;padding:10px 14px;margin-bottom:12px;font-size:14px;border-radius:6px}
 .add {background:#d9f6e8;color:#154f3c}
 .del {background:#ffe8e5;color:#842f27}
 .hunk {background:#deeaff;color:#254285}

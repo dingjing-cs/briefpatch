@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,11 +13,13 @@ from pathlib import Path
 from relay import Desk, serve
 from runner import (
     DEMO_BRIEF,
+    DEMO_NEXT,
     FIX,
     SAMPLE,
     RunError,
     check_patch,
     codex_command,
+    configure_cli,
     execute,
     git,
     git_head,
@@ -31,9 +34,17 @@ args = sys.argv[1:]
 assert args[0] == 'exec' and args[-1] == '-'
 assert '--ignore-user-config' in args and '--ephemeral' in args
 assert not subprocess.check_output(['git','remote'])
-assert Path('greet.py').read_bytes().startswith(b'def greeting')
 assert not Path('uncommitted').exists()
-task = sys.stdin.buffer.read().decode('utf8').split('Reviewed task:\n')[1]
+prompt, task = sys.stdin.buffer.read().decode('utf8').split('Reviewed task:\n')
+if task == 'extend':
+    assert "git diff HEAD" in prompt
+    assert Path('greet.py').read_bytes() == b'# updated\n'
+    assert Path('a file.txt').read_bytes() == b'new\n'
+    assert Path('data.bin').read_bytes() == b'\x00\xff'
+    Path('a file.txt').unlink()
+    Path('greet.py').write_bytes(b'# updated again\n')
+else:
+    assert Path('greet.py').read_bytes().startswith(b'def greeting')
 if task == 'fail':
     sys.exit(13)
 if task == 'missing':
@@ -42,7 +53,7 @@ if task in ['patch', 'unexpected']:
     Path('greet.py').write_bytes(b'# updated\n')
     Path('a file.txt').write_bytes(b'new\n')
     Path('data.bin').write_bytes(b'\x00\xff')
-if task == 'patch':
+if task in ('patch','extend'):
     assert args[args.index('--sandbox')+1] == 'workspace-write'
 else:
     assert args[args.index('--sandbox')+1] == 'read-only'
@@ -85,6 +96,26 @@ class Snapshots(unittest.TestCase):
         self.assertEqual((other / "a file.txt").read_bytes(), b"new\n")
         self.assertEqual((self.source / "greet.py").read_bytes(), b"unsaved edits")
         self.assertEqual(git_head(self.source), self.rev)
+
+    def test_continue_replays_binary_and_combines_edits_without_source_changes(self):
+        first = self.run_task("patch", "patch")["patch"]
+        second = execute(
+            self.source, self.rev, "patch", "extend", self.cmd, prior=first
+        )
+        other = self.root / "clean"
+        snapshot(other, self.source, self.rev)
+        git(other, "apply", "-", data=second["patch"])
+        self.assertEqual((other / "greet.py").read_bytes(), b"# updated again\n")
+        self.assertEqual((other / "data.bin").read_bytes(), b"\x00\xff")
+        self.assertFalse((other / "a file.txt").exists())
+        self.assertEqual((self.source / "greet.py").read_bytes(), b"unsaved edits")
+        self.assertEqual(git_head(self.source), self.rev)
+        self.assertFalse((self.source / "data.bin").exists())
+
+    def test_bad_prior_or_wrong_mode_stops_before_cli(self):
+        for mode, reason in (("review", "Only patch"), ("patch", "replayed")):
+            with self.assertRaisesRegex(RunError, reason):
+                execute(self.source, self.rev, mode, "fail", self.cmd, prior=b"invalid")
 
     def test_reject_moved_head(self):
         git(
@@ -140,6 +171,9 @@ class Snapshots(unittest.TestCase):
                 self.run_task(text)
         with self.assertRaises(RunError):
             codex_command(["codex"], "full", self.root / "output")
+        with self.assertRaises(RunError):
+            configure_cli(["codex"], "unknown")
+        self.assertEqual(configure_cli(["codex"]), ["codex", "-a", "never"])
 
     def test_demo(self):
         sample = self.root / "test"
@@ -152,6 +186,22 @@ class Snapshots(unittest.TestCase):
         self.assertEqual((sample / "greet.py").read_text(), FIX)
         with self.assertRaises(RunError):
             execute(None, "demo", "patch", "arbitrary task")
+
+    def test_two_round_demo_applies_once_and_passes_both_tests(self):
+        first = execute(None, "demo", "patch", DEMO_BRIEF)
+        second = execute(None, "demo", "patch", DEMO_NEXT, prior=first["patch"])
+        self.assertEqual(first["base"], "demo")
+        self.assertEqual(second["base"], first["base"])
+        sample = self.root / "test"
+        prepare_demo(sample)
+        git(sample, "apply", "-", data=second["patch"])
+        completed = subprocess.run(
+            [sys.executable, "-B", "-m", "unittest", "-q"],
+            cwd=sample,
+            check=True,
+            capture_output=True,
+        )
+        self.assertIn(b"Ran 2 tests", completed.stderr)
 
 
 class HTTP(unittest.TestCase):
@@ -204,6 +254,12 @@ class HTTP(unittest.TestCase):
 
     def test_server_guards(self):
         for override, status in [
+            ({"parent": None}, 400),
+            ({"parent": {}}, 400),
+            ({"parent": "../file"}, 400),
+            ({"parent": "d" * 32, "mode": "review"}, 400),
+            ({"parent": "d" * 32}, 409),
+            ({"patch": "data"}, 400),
             ({"brief": " "}, 400),
             ({"brief": "a" * 16001}, 400),
             ({"brief": "a" + " " * 16000}, 400),
@@ -255,6 +311,60 @@ class HTTP(unittest.TestCase):
             self.request("/patch/" + json.loads(content)["id"]), (200, b"mock patch")
         )
         self.assertEqual(self.request("/patch/previous")[0], 404)
+
+    def test_identical_followup_is_reported(self):
+        def echo(_source, base, _mode, _text, *, prior):
+            return {"reply": "No change", "base": base, "patch": prior}
+
+        self.desk.executor = echo
+        self.desk.state = {"status": "running", "parent": "a" * 32}
+        self.desk._run("demo", "patch", "finish", b"first patch")
+        self.assertTrue(self.desk.result()[0]["samePatch"])
+
+    def test_continue_uses_requested_run_even_if_it_is_being_evicted(self):
+        job = "c" * 32
+        received = []
+
+        def executor(_source, _base, _mode, text, *, prior):
+            received.append((prior, text))
+            return {"reply": "done", "patch": b"combined", "base": "demo"}
+
+        self.desk.executor = executor
+
+        def state(identity):
+            return {"id": identity, "mode": "patch", "status": "done", "base": "demo"}
+
+        for key in [job, "d" * 32, "e" * 32]:
+            self.desk.previous[key] = (state(key), key.encode())
+        self.desk.state, self.desk.patch = state("f" * 32), b"wrong"
+        data = dict(self.valid, parent=job, brief=DEMO_NEXT)
+        code, response = self.request("/run", data)
+        self.assertEqual(code, 202)
+        current = json.loads(response)
+        self.assertEqual(current["parent"], job)
+        for _ in range(100):
+            if self.desk.result()[0]["status"] == "done":
+                break
+            time.sleep(0.01)
+        self.assertEqual(received, [(job.encode(), DEMO_NEXT)])
+        self.assertEqual(self.request("/patch/" + current["id"]), (200, b"combined"))
+        self.assertEqual(self.request("/run", data)[0], 409)
+        self.assertEqual(len(received), 1)
+
+    def test_continue_rejects_commit_mismatch_and_read_only_relay(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        source = Path(tmp.name) / "repo"
+        prepare_demo(source)
+        self.desk.source = source
+        job = "b" * 32
+        self.desk.state = {"id": job, "mode": "patch", "status": "done", "base": "old"}
+        self.desk.patch = b"wrong base"
+        data = dict(self.valid, parent=job, base=git_head(source))
+        self.assertEqual(self.request("/run", data)[0], 409)
+        self.desk.allow_patch = False
+        self.assertEqual(self.request("/run", data)[0], 403)
+        self.assertEqual(self.desk.result()[1], b"wrong base")
 
     def test_paused_tabs_get_the_matching_reply_and_patch(self):
         def echo(_source, _base, _mode, text):

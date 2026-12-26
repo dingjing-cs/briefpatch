@@ -1,5 +1,6 @@
 """Optional offline compatibility check with an installed Codex CLI."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -13,6 +14,13 @@ from unittest.mock import patch
 import runner
 
 REPLY = "Local fixture OK · 完成"
+COMMANDS = {
+    "review": "Get-Content -LiteralPath greet.py"
+    if os.name == "nt"
+    else "cat greet.py",
+    "patch": "echo briefpatch > sample-change.txt",
+    "follow": "echo follow >> sample-change.txt",
+}
 
 
 class Responses(BaseHTTPRequestHandler):
@@ -32,6 +40,34 @@ class Responses(BaseHTTPRequestHandler):
             "role": "assistant",
             "content": [{"type": "output_text", "text": REPLY, "annotations": []}],
         }
+        if self.server.check_tools:
+            phase = self.server.phase
+            call = "call_sample_" + phase
+            output = next(
+                (
+                    entry.get("output", "")
+                    for entry in body["input"]
+                    if entry.get("call_id") == call
+                    and entry["type"] == "function_call_output"
+                ),
+                None,
+            )
+            if output is not None:
+                self.server.observed[phase] = str(output)
+            elif phase not in self.server.issued:
+                self.server.issued.add(phase)
+                names = {tool.get("name") for tool in body.get("tools", [])}
+                tool = "exec_command" if "exec_command" in names else "shell_command"
+                if tool in names:
+                    arg = "cmd" if tool == "exec_command" else "command"
+                    item = {
+                        "type": "function_call",
+                        "id": "fc_sample_" + phase,
+                        "call_id": call,
+                        "name": tool,
+                        "status": "completed",
+                        "arguments": json.dumps({arg: COMMANDS[phase], "login": False}),
+                    }
         response = {
             "id": "resp_probe",
             "object": "response",
@@ -80,12 +116,16 @@ def local_provider(port):
 
 
 class CliSmoke(unittest.TestCase):
+    check_tools = False
+    windows_sandbox = None
+
     def test_real_cli_with_local_responses(self):
         binary = runner.installed_codex()
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=runner.scratch_parent()) as tmp:
             root = Path(tmp)
             home = root / "home"
             home.mkdir()
+            (home / "Temp").mkdir()
             keys = (
                 "PATH",
                 "SystemRoot",
@@ -102,6 +142,9 @@ class CliSmoke(unittest.TestCase):
                 HOME=str(home),
                 USERPROFILE=str(home),
                 CODEX_HOME=str(home),
+                LOCALAPPDATA=str(home),
+                TEMP=str(home / "Temp"),
+                TMP=str(home / "Temp"),
                 NO_PROXY="127.0.0.1,localhost",
             )
             with (
@@ -117,6 +160,9 @@ class CliSmoke(unittest.TestCase):
                 runner.prepare_demo(project)
                 with ThreadingHTTPServer(("127.0.0.1", 0), Responses) as server:
                     server.prompts = []
+                    server.observed = {}
+                    server.issued = set()
+                    server.check_tools = self.check_tools
                     threading.Thread(target=server.serve_forever, daemon=True).start()
                     try:
                         self.check_modes(project, server, binary)
@@ -125,20 +171,60 @@ class CliSmoke(unittest.TestCase):
 
     def check_modes(self, project, server, binary):
         base = runner.git_head(project)
-        for mode in ("review", "patch"):
-            with self.subTest(mode=mode):
-                marker = f"BRIEFPATCH-PROBE-{mode}"
+        cli = runner.configure_cli(binary, self.windows_sandbox)
+        prior = b""
+        phases = tuple(COMMANDS) if self.check_tools else ("review", "patch")
+        for phase in phases:
+            with self.subTest(phase=phase):
+                marker = f"BRIEFPATCH-PROBE-{phase}"
+                server.phase = phase
+                mode = "patch" if phase == "follow" else phase
                 result = runner.execute(
                     project,
                     base,
                     mode,
                     marker,
-                    [*binary, *local_provider(server.server_port)],
+                    [*cli, *local_provider(server.server_port)],
+                    prior=prior,
                 )
                 self.assertIn(marker, server.prompts[-1])
-                self.assertEqual(result, {"reply": REPLY, "patch": b"", "base": base})
+                self.assertEqual(result["reply"], REPLY)
+                self.assertEqual(result["base"], base)
                 self.assertEqual(runner.git(project, "status", "--porcelain"), b"")
+                if self.check_tools:
+                    self.assertIn(
+                        phase, server.observed, "Expected a supported CLI shell tool"
+                    )
+                    if mode == "review":
+                        self.assertIn("def greeting", server.observed[phase])
+                    else:
+                        self.assertTrue(result["patch"], server.observed[phase][:350])
+                        target = project.parent / phase
+                        runner.snapshot(target, project, base)
+                        runner.git(target, "apply", "-", data=result["patch"])
+                        raw = (target / "sample-change.txt").read_bytes()
+                        text = raw.decode(
+                            "utf-16" if raw.startswith(b"\xff\xfe") else "utf8"
+                        )
+                        lines = ["briefpatch"] + (
+                            ["follow"] if phase == "follow" else []
+                        )
+                        self.assertEqual(text.splitlines(), lines)
+                        prior = result["patch"]
+                if mode == "review" or not self.check_tools:
+                    self.assertEqual(result["patch"], b"")
+                print(phase, "OK", len(result["patch"]), "patch bytes")
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check-tools",
+        action="store_true",
+        help="Also request one fixed read and two fixed writes in scratch copies.",
+    )
+    parser.add_argument("--windows-sandbox", choices=runner.WINDOWS_SANDBOXES)
+    options = parser.parse_args()
+    CliSmoke.check_tools = options.check_tools
+    CliSmoke.windows_sandbox = options.windows_sandbox
+    unittest.main(argv=["smoke_cli.py"])

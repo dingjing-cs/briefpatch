@@ -6,6 +6,9 @@ let token = "";
 let info = null;
 let patch = null;
 let patchId = null;
+let canContinue = false;
+let parentId = null;
+let lastSent = "";
 let checking = false;
 let running = false;
 let generation = 0;
@@ -97,6 +100,8 @@ async function ask(path, body, raw = false) {
         "结果已不可用。服务只保留最近四次任务。",
       "A run is already in progress.": "已有任务正在运行，请稍后再试。",
       "A patch check is in progress.": "正在检查其他补丁，请稍后再试。",
+      "Prior patch unavailable. No task started.": "上次的补丁已不可用。本轮任务未启动。",
+      "That patch belongs to a different commit.": "该补丁对应另一提交，无法继续修改。",
       "Check the local repository and relay.": "请检查本机仓库与服务。",
     };
     const err = new Error(
@@ -114,7 +119,10 @@ function update() {
   const length = $("brief").value.length;
   $("count").textContent = length.toLocaleString() + " / 16,000";
   $("run").disabled = running || inserting || !$("brief").value.trim() || length > 16000;
-  $("mode").disabled = running;
+  $("mode").disabled = running || !!parentId;
+  $("continuation").hidden = !parentId;
+  $("hint").hidden = !!parentId;
+  $("detach").disabled = running;
   $("brief").readOnly = running || !!info?.demo;
   $("reset").disabled = running || inserting;
   $("disconnect").disabled = inserting;
@@ -131,11 +139,17 @@ function update() {
   $("draft").hidden = $("draftnotice").hidden = !returnTarget || $("replybox").hidden;
   $("download").disabled = $("difftab").disabled = !patch;
   $("check").disabled = !patchId || running || checking;
+  $("continue").hidden = !canContinue || !!parentId || $("diff").hidden;
+  $("continue").disabled = running || inserting || checking;
   $("run").textContent = running
     ? t("Working…", "处理中…")
-    : info?.demo
-      ? t("Run example", "运行示例")
-      : t("Send to Codex", "发送给 Codex");
+    : parentId
+      ? info?.demo
+        ? t("Run second example", "运行第二轮示例")
+        : t("Send follow-up to Codex", "发送本轮修改给 Codex")
+      : info?.demo
+        ? t("Run example", "运行示例")
+        : t("Send to Codex", "发送给 Codex");
 }
 
 function showDiff(on) {
@@ -145,6 +159,7 @@ function showDiff(on) {
   $("replybox").hidden = on || !$("reply").value;
   $("diff").hidden = !on;
   $("preflight").hidden = !on || !patchId;
+  $("continue").hidden = !on || !canContinue || !!parentId;
   $("draft").hidden = $("draftnotice").hidden = !returnTarget || $("replybox").hidden;
 }
 
@@ -153,6 +168,11 @@ function clearResult() {
   label("draftnotice", "", "");
   patch = null;
   patchId = null;
+  canContinue = false;
+  parentId = null;
+  lastSent = "";
+  $("patchnotice").hidden = true;
+  if (info?.demo) $("brief").value = info.example;
   checking = false;
   label("outcome", "", "");
   $("reply").value = "";
@@ -197,6 +217,10 @@ async function watch(state, epoch) {
     const suffix = id.slice(0, 8) + " · " + state.mode + " · " + state.base.slice(0, 10);
     let summary = "Run " + suffix,
       zh = "任务 " + suffix;
+    if (state.parent) {
+      summary += " · based on " + state.parent.slice(0, 8);
+      zh += " · 基于 " + state.parent.slice(0, 8);
+    }
     if (state.patchBytes) {
       const data = await ask("/patch/" + id, null, true);
       const text = await data.text();
@@ -206,6 +230,12 @@ async function watch(state, epoch) {
       if (info.demo) label("check", "Check against sample", "检查示例补丁");
       else label("check", "Check against checkout", "在原仓库检查补丁");
       const moved = !info.demo && info.base !== state.base;
+      canContinue =
+        !!info.canContinue &&
+        !!info.allowPatch &&
+        !moved &&
+        state.mode === "patch" &&
+        (!info.demo || (!!info.nextExample && !state.parent));
       $("outcome").className = moved ? "warn" : "";
       if (moved)
         label(
@@ -230,14 +260,31 @@ async function watch(state, epoch) {
     $("reply").value = state.reply;
     label("meta", summary, zh);
     recoveryId = null;
-    label("status", "Complete", "已完成");
+    if (state.mode === "patch" && (!patch || state.samePatch)) {
+      $("patchnotice").hidden = false;
+      if (state.samePatch) {
+        label("status", "Unchanged", "补丁未变化");
+        label(
+          "patchnotice",
+          "The saved patch is identical to the previous one. Check the reply before treating the follow-up as complete.",
+          "本轮补丁与上轮完全一致。请核对回复，确认是否执行了本轮修改。",
+        );
+      } else {
+        label("status", "No patch", "没有补丁");
+        label(
+          "patchnotice",
+          "Git found no changes from the base commit. Check the reply and test CLI access with python smoke_cli.py --check-tools.",
+          "Git 未检测到相对原提交的改动。请核对回复，可运行 python smoke_cli.py --check-tools 检查命令执行权限。",
+        );
+      }
+    } else label("status", "Complete", "已完成");
     showDiff(false);
   } else {
     label("status", "Ready", "就绪");
   }
 }
 
-async function withRun(action, source = null, expectedId = null) {
+async function withRun(action, source = null, expectedId = null, sent = "") {
   const epoch = generation;
   running = true;
   update();
@@ -248,6 +295,7 @@ async function withRun(action, source = null, expectedId = null) {
       throw new Error("Unexpected result. Check the relay.");
     // Preserve the displayed reply and edits until the server accepts the new job.
     clearResult();
+    lastSent = sent;
     recoveryId = result.id || null;
     rememberJob(recoveryId);
     await watch(result, epoch);
@@ -358,6 +406,24 @@ $("reset").onclick = () => {
   update();
   $("brief").focus();
 };
+$("continue").onclick = () => {
+  if ($("continue").hidden || $("continue").disabled || !patchId || !canContinue) return;
+  parentId = patchId;
+  const short = parentId.slice(0, 8);
+  label("basedon", "Using patch " + short, "沿用补丁 " + short);
+  $("mode").value = "patch";
+  if (info.demo) $("brief").value = info.nextExample;
+  else if ($("brief").value === lastSent) $("brief").value = "";
+  update();
+  $("brief").focus();
+};
+$("detach").onclick = () => {
+  if (running || !parentId) return;
+  parentId = null;
+  if (info.demo) $("brief").value = info.example;
+  else if (!$("brief").value) $("brief").value = lastSent;
+  update();
+};
 $("brief").oninput = $("reply").oninput = update;
 $("recover").onclick = () => {
   if (running || !info || $("recover").hidden) return;
@@ -370,15 +436,25 @@ $("run").onclick = () => {
   if (
     ($("reply").value || patch || recoveryId) &&
     !confirm(
-      t(
-        "Start a new run? Save the current patch or edits first. This will replace the result in this tab.",
-        "开始新任务会覆盖当前结果。请先保存补丁和编辑过的回复。继续吗？",
-      ),
+      parentId
+        ? t(
+            "Use patch " +
+              parentId.slice(0, 8) +
+              " in a fresh copy? Only continue if you trust its full contents. Save your edits before replacing this result.",
+            "在新副本中沿用补丁 " +
+              parentId.slice(0, 8) +
+              "？请确认已检查并信任补丁全文，且已保存当前编辑。继续会替换本页结果。",
+          )
+        : t(
+            "Start a new run? Save the current patch or edits first. This will replace the result in this tab.",
+            "开始新任务会覆盖当前结果。请先保存补丁和编辑过的回复。继续吗？",
+          ),
     )
   )
     return;
   const data = { brief: $("brief").value, mode: $("mode").value, base: info.base };
-  return withRun(() => ask("/run", data), info.demo ? null : selectionSource);
+  if (parentId) data.parent = parentId;
+  return withRun(() => ask("/run", data), info.demo ? null : selectionSource, null, data.brief);
 };
 $("draft").onclick = async () => {
   if (!extension || !returnTarget || inserting || running || $("replybox").hidden) return;
@@ -467,7 +543,7 @@ $("download").onclick = () => {
   const url = URL.createObjectURL(patch);
   const link = document.createElement("a");
   link.href = url;
-  link.download = "briefpatch.patch";
+  link.download = "briefpatch-" + patchId.slice(0, 8) + ".patch";
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };

@@ -10,9 +10,23 @@ from pathlib import Path
 TIMEOUT = 900
 MAX_PATCH = 4_000_000
 MAX_REPLY = 128_000
+WINDOWS_SANDBOXES = ("mxc", "elevated", "unelevated")
 DEMO_BRIEF = (
     "Make greeting(name) trim surrounding spaces and greet blank names as Guest."
 )
+DEMO_NEXT = "Keep the greeting fix and add tests for blank and padded names."
+DEMO_TEST = """import unittest
+
+from greet import greeting
+
+
+class Greetings(unittest.TestCase):
+    def test_blank(self):
+        self.assertEqual(greeting("  "), "Hello, Guest")
+
+    def test_padded(self):
+        self.assertEqual(greeting("  Ada "), "Hello, Ada")
+"""
 SAMPLE = 'def greeting(name):\n    return "Hello, " + name\n'
 FIX = 'def greeting(name):\n    return "Hello, " + (name.strip() or "Guest")\n'
 
@@ -119,13 +133,39 @@ def installed_codex():
     raise RunError("Install the official Codex CLI and make it available on PATH.")
 
 
-def run_cli(executable, checkout, mode, brief):
+def configure_cli(executable, windows_sandbox=None):
+    """No interactive approvals from a detached process. No implicit sandbox fallback."""
+    command = [*executable, "-a", "never"]
+    if windows_sandbox:
+        if os.name != "nt" or windows_sandbox not in WINDOWS_SANDBOXES:
+            raise RunError("Unsupported Windows sandbox.")
+        command.extend(["-c", "windows.sandbox=" + windows_sandbox])
+    return command
+
+
+def scratch_parent():
+    # A Windows service or remote shell may inherit the system's Windows\Temp.
+    # Prefer the user's private temporary folder for the clone and reply.
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        temp = Path(os.environ["LOCALAPPDATA"]) / "Temp"
+        if temp.is_absolute() and temp.is_dir():
+            return temp
+    return None
+
+
+def run_cli(executable, checkout, mode, brief, continuing=False):
     prompt = (
         "Work in this temporary Git snapshot. "
         + (
             "Review only. Do not modify files. "
             if mode == "review"
             else "Make the requested edits and run relevant local checks. "
+        )
+        + (
+            "A prior patch has been applied in this snapshot. Review git diff HEAD "
+            "and keep those changes unless the task requests otherwise. "
+            if continuing
+            else ""
         )
         + "Do not commit, push, change Git settings, contact other services, "
         "read secrets or access files outside this snapshot. "
@@ -157,6 +197,9 @@ def run_cli(executable, checkout, mode, brief):
         "SSL_CERT_FILE",
     )
     env = {name: os.environ[name] for name in env_names if name in os.environ}
+    scratch = checkout.parent / "scratch"
+    scratch.mkdir()
+    env.update(TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
     proc = subprocess.Popen(
         codex_command(executable, mode, output),
         cwd=checkout,
@@ -253,25 +296,54 @@ def changes(folder, base):
         return out.read()
 
 
-def execute(source, base, mode, brief, executable=None):
-    with tempfile.TemporaryDirectory(prefix="briefpatch-") as root:
+def execute(source, base, mode, brief, executable=None, *, prior=b""):
+    if prior and mode != "patch":
+        raise RunError("Only patch mode can continue from a patch.")
+    with tempfile.TemporaryDirectory(
+        prefix="briefpatch-", dir=scratch_parent()
+    ) as root:
         folder = Path(root) / "snapshot"
         if source is None:
-            if brief != DEMO_BRIEF:
-                raise RunError(
-                    "Demo uses one fixed example. Restore the example brief."
-                )
+            if brief != (DEMO_NEXT if prior else DEMO_BRIEF):
+                raise RunError("Demo uses fixed tasks. Restore the example brief.")
             prepare_demo(folder)
             base = git_head(folder)
-            if mode == "patch":
+        else:
+            snapshot(folder, source, base)
+        if prior:
+            # Only replay bytes from the relay's retained job. Staging also
+            # preserves new files if a later edit changes .gitignore.
+            try:
+                git(folder, "apply", "--index", "-", data=prior)
+            except RunError:
+                raise RunError(
+                    "Prior patch could not be replayed. No task ran."
+                ) from None
+        if source is None:
+            if prior:
+                if (folder / "greet.py").read_bytes() != FIX.encode():
+                    raise RunError("Missing sample greeting fix.")
+                (folder / "test_greet.py").write_bytes(DEMO_TEST.encode())
+                reply = "Demo · Kept the greeting fix and added two tests in test_greet.py. Save just the combined patch and run python -m unittest."
+            elif mode == "patch":
                 (folder / "greet.py").write_bytes(FIX.encode())
                 reply = "Demo · Updated greeting() in greet.py. Names are trimmed and empty input becomes Guest. Review the patch before applying it."
             else:
                 reply = "Demo · greeting() uses the raw name. Blank input produces an empty greeting. Trim the name and fall back to Guest."
         else:
-            snapshot(folder, source, base)
-            reply = run_cli(executable or installed_codex(), folder, mode, brief)
+            reply = run_cli(
+                executable or configure_cli(installed_codex()),
+                folder,
+                mode,
+                brief,
+                continuing=bool(prior),
+            )
         patch = changes(folder, base)
         if mode == "review" and patch:
             raise RunError("Unexpected edits during review. Snapshot discarded.")
-        return {"reply": reply, "base": base, "patch": patch}
+        # The fixture commit is created anew on each run and its timestamp varies.
+        return {
+            "reply": reply,
+            "base": base if source is not None else "demo",
+            "patch": patch,
+        }

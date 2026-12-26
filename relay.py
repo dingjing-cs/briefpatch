@@ -7,10 +7,21 @@ import re
 import secrets
 import subprocess
 import threading
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from runner import DEMO_BRIEF, RunError, check_patch, execute, git_head, installed_codex
+from runner import (
+    DEMO_BRIEF,
+    DEMO_NEXT,
+    WINDOWS_SANDBOXES,
+    RunError,
+    check_patch,
+    configure_cli,
+    execute,
+    git_head,
+    installed_codex,
+)
 
 PORT = 47291
 RETAINED_RUNS = 4
@@ -43,6 +54,8 @@ class Desk:
             "base": git_head(source) if source else "demo",
             "demo": source is None,
             "example": DEMO_BRIEF if source is None else "",
+            "nextExample": DEMO_NEXT if source is None else "",
+            "canContinue": self.allow_patch,
             "allowPatch": self.allow_patch,
             "hasResult": "id" in self.state,
         }
@@ -55,7 +68,11 @@ class Desk:
             return self.previous.get(job, (None, b""))
 
     def start(self, data):
-        if not isinstance(data, dict) or set(data) != {"brief", "mode", "base"}:
+        if not isinstance(data, dict) or set(data) - {"parent"} != {
+            "brief",
+            "mode",
+            "base",
+        }:
             return 400, {"error": "Expected a brief, mode and revision."}
         text = data["brief"]
         if (
@@ -69,6 +86,13 @@ class Desk:
         mode = data["mode"]
         if mode != "review" and not (mode == "patch" and self.allow_patch):
             return 403, {"error": "This desk does not permit the requested mode."}
+        parent = data.get("parent")
+        if "parent" in data and (
+            mode != "patch"
+            or not isinstance(parent, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", parent)
+        ):
+            return 400, {"error": "Expected a patch run ID in patch mode."}
         with self.lock:
             if self.state["status"] == "running":
                 return 409, {"error": "A run is already in progress."}
@@ -77,6 +101,23 @@ class Desk:
                 return 409, {
                     "error": "The revision changed. Refresh and check the new revision."
                 }
+            prior = b""
+            if parent:
+                if self.state.get("id") == parent:
+                    state, prior = self.state, self.patch
+                else:
+                    state, prior = self.previous.get(parent, (None, b""))
+                if (
+                    not prior
+                    or not state
+                    or state["status"] != "done"
+                    or state["mode"] != "patch"
+                ):
+                    return 409, {"error": "Prior patch unavailable. No task started."}
+                if self.source is not None and state["base"] != base:
+                    return 409, {"error": "That patch belongs to a different commit."}
+                if self.source is None and state.get("parent"):
+                    return 409, {"error": "The demo has only two steps."}
             if "id" in self.state:
                 self.previous[self.state["id"]] = (self.state, self.patch)
                 if len(self.previous) >= RETAINED_RUNS:
@@ -84,16 +125,21 @@ class Desk:
             job = secrets.token_hex(16)
             self.patch = b""
             self.state = {"id": job, "status": "running", "mode": mode, "base": base}
+            if parent:
+                self.state["parent"] = parent
             threading.Thread(
-                target=self._run, args=(base, mode, text.strip()), daemon=False
+                target=self._run, args=(base, mode, text.strip(), prior), daemon=False
             ).start()
             return 202, dict(self.state)
 
-    def _run(self, base, mode, text):
+    def _run(self, base, mode, text, prior):
         try:
-            result = self.executor(self.source, base, mode, text)
+            opts = {"prior": prior} if prior else {}
+            result = self.executor(self.source, base, mode, text, **opts)
             with self.lock:
                 self.patch = result["patch"]
+                if prior and self.patch == prior:
+                    self.state["samePatch"] = True
                 self.state.update(
                     status="done",
                     reply=result["reply"],
@@ -239,14 +285,23 @@ def main():
         action="store_true",
         help="Permit edits in disposable snapshots",
     )
+    parser.add_argument(
+        "--windows-sandbox",
+        choices=WINDOWS_SANDBOXES,
+        help="Explicit CLI sandbox implementation on Windows. The unelevated fallback has weaker network isolation.",
+    )
     args = parser.parse_args()
     repo = args.repo.resolve() if args.repo else None
+    if args.windows_sandbox and not repo:
+        parser.error("The offline demo does not run Codex.")
+    executor = execute
     try:
         if repo:
             if not (repo / ".git").exists():
                 parser.error("Use the root of a local Git checkout.")
-            installed_codex()
-        desk = Desk(repo, args.allow_patch)
+            cli = configure_cli(installed_codex(), args.windows_sandbox)
+            executor = partial(execute, executable=cli)
+        desk = Desk(repo, args.allow_patch, executor)
         info = desk.info()
         server = serve(desk)
     except (RunError, OSError, subprocess.SubprocessError) as err:
@@ -255,6 +310,12 @@ def main():
     print(f"Open http://127.0.0.1:{PORT}/  |  Ctrl+C stops the desk", flush=True)
     print("Pairing key (keep private):", desk.key, flush=True)
     if repo:
+        if args.windows_sandbox:
+            print("Windows sandbox:", args.windows_sandbox)
+        if args.windows_sandbox == "unelevated":
+            print(
+                "Warning: weaker network isolation. No denied read paths. Use only trusted inputs."
+            )
         print(
             "Only use trusted repositories. Codex sends context to its configured provider."
         )
