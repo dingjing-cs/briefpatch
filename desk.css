@@ -63,6 +63,8 @@ pre,code {font-family:"Cascadia Mono",Consolas,monospace;font-size:14px}
 .del {background:#ffe8e5;color:#842f27}
 .hunk {background:#deeaff;color:#254285}
 .outputs {justify-content:end;flex-wrap:wrap}
+#history {border-top:1px solid var(--line);flex-wrap:wrap;margin-bottom:8px}
+#newer {margin-left:auto}
 footer {margin-bottom:32px}
 @media (max-width:760px) {
   .bench {display:block}

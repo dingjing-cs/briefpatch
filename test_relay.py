@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch as mock_patch
 
@@ -39,11 +40,13 @@ assert '--ignore-user-config' in args and '--ephemeral' in args
 assert not subprocess.check_output(['git','remote'])
 assert not Path('uncommitted').exists()
 prompt, task = sys.stdin.buffer.read().decode('utf8').split('Reviewed task:\n')
-if task in ('extend','revert'):
+if task in ('extend','revert','fail-followup'):
     assert "git diff HEAD" in prompt
     assert Path('greet.py').read_bytes() == b'# updated\n'
     assert Path('a file.txt').read_bytes() == b'new\n'
     assert Path('data.bin').read_bytes() == b'\x00\xff'
+    if task == 'fail-followup':
+        sys.exit(13)
     Path('a file.txt').unlink()
     if task == 'revert':
         Path('greet.py').write_bytes(subprocess.check_output(['git','show','HEAD:greet.py']))
@@ -533,6 +536,52 @@ class HTTP(unittest.TestCase):
         self.assertEqual(self.request("/patch/" + current["id"]), (200, b"combined"))
         self.assertEqual(self.request("/run", data)[0], 409)
         self.assertEqual(len(received), 1)
+
+    def test_failed_and_reverted_runs_keep_the_real_parent_patch_available(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        src = Path(tmp.name) / "sample"
+        prepare_demo(src)
+        cli = src.parent / "fixture.py"
+        cli.write_text(FAKE_CLI, encoding="utf8")
+        self.desk.source = src
+        self.desk.executor = partial(execute, executable=[sys.executable, str(cli)])
+
+        def submit(task, **extra):
+            payload = dict(brief=task, mode="patch", base=git_head(src), **extra)
+            code, body = self.request("/run", payload)
+            self.assertEqual(code, 202)
+            job = json.loads(body)["id"]
+            for _ in range(200):
+                code, raw = self.request("/result/" + job)
+                self.assertEqual(code, 200)
+                state = json.loads(raw)
+                if state["status"] != "running":
+                    return state
+                time.sleep(0.05)
+            self.fail("Fixture timed out")
+
+        initial = submit("patch")
+        first = initial["id"]
+        patch = self.request("/patch/" + first)
+        self.assertEqual(patch[0], 200)
+        self.assertEqual(len(patch[1]), initial["patchBytes"])
+        with mock_patch("builtins.print"):
+            failed = submit("fail-followup", parent=first)
+        reverted = submit("revert", parent=first)
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("status 13", failed["error"])
+        self.assertEqual(reverted["status"], "done")
+        self.assertEqual(reverted["patchBytes"], 0)
+        for child in failed, reverted:
+            self.assertEqual(child["parent"], first)
+            self.assertEqual(self.request("/patch/" + child["id"])[0], 404)
+        retry = submit("extend", parent=first)
+        self.assertEqual(retry["status"], "done")
+        self.assertEqual(retry["parent"], first)
+        self.assertEqual(self.request("/patch/" + first), patch)
+        self.assertNotEqual(self.request("/patch/" + retry["id"])[1], patch[1])
+        self.assertEqual(git(src, "status", "--porcelain"), b"")
 
     def test_continue_rejects_commit_mismatch_and_read_only_relay(self):
         tmp = tempfile.TemporaryDirectory()

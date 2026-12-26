@@ -300,6 +300,45 @@ test("a stopped follow-up can recover its parent for review but never inserts a 
   assert.equal(calls.includes("/run"), false);
 });
 
+test("a failed follow-up keeps the parent ID, never the failed job or another tab's reply", async () => {
+  const { el, stored, calls } = await open({
+    "/run": { ...running, id: other, parent: id },
+    ["/result/" + other]: {
+      ...running,
+      id: other,
+      parent: id,
+      status: "failed",
+      error: "Tool unavailable",
+    },
+    ["/result/" + id]: result,
+    ["/patch/" + id]: "patch!",
+  });
+  await el.run.onclick();
+  assert.equal(el.status.textContent, "Failed");
+  assert.equal(el.error.textContent, "Tool unavailable");
+  assert.equal(el.recover.hidden, false);
+  assert.deepEqual([...stored.values()], [id]);
+  assert.ok(!calls.includes("/result/" + id));
+  await el.recover.onclick();
+  assert.equal(el.reply.value, result.reply);
+  assert.equal(el.download.disabled, false);
+  assert.equal(el.draft.hidden, true);
+  assert.deepEqual(calls, ["/info", "/run", "/result/" + other, "/result/" + id, "/patch/" + id]);
+});
+
+test("failed first runs never offer a different latest run", async () => {
+  const { el, stored } = await open(
+    { "/run": { ...running, status: "failed", error: "Failed" } },
+    { selection: false },
+  );
+  el.brief.value = sample;
+  el.brief.oninput();
+  await el.run.onclick();
+  assert.equal(el.recover.hidden, true);
+  assert.equal(el.history.hidden, true);
+  assert.equal(stored.size, 0);
+});
+
 test("failed or late stop requests cannot replace a completed result", async () => {
   const poll = blockedPoll(),
     response = blockedPoll();
@@ -588,6 +627,155 @@ test("Reverting a previous patch can be reviewed when the final patch is empty",
     calls.some((route) => route.startsWith("/patch/")),
     false,
   );
+});
+
+test("navigating a four-run chain fetches only the named results and never fills a draft", async () => {
+  const ids = [id, other, "3e".repeat(16), "fe".repeat(16)];
+  const routes = {};
+  const states = ids.map((key, i) => {
+    const state = {
+      ...result,
+      id: key,
+      reply: "reply " + i,
+      patchBytes: 2,
+      ...(i ? { parent: ids[i - 1] } : {}),
+    };
+    routes["/result/" + key] = state;
+    routes["/patch/" + key] = "p" + i;
+    return state;
+  });
+  routes["/run"] = states[3];
+  const { el, calls, stored, insertions, ctx } = await open(routes);
+  await el.run.onclick();
+  assert.equal(el.draft.hidden, false);
+  assert.equal(el.newer.hidden, true);
+  el.reply.value = "edited";
+  el.reply.oninput();
+  ctx.confirm = () => false;
+  await el.previous.onclick();
+  assert.equal(el.reply.value, "edited");
+  assert.equal(calls.length, 3);
+  ctx.confirm = () => true;
+  for (const [step, i] of [2, 1, 0, 1, 2, 3].entries()) {
+    const button = step < 3 ? el.previous : el.newer;
+    assert.equal(button.hidden, false);
+    assert.ok(button.textContent.includes(ids[i].slice(0, 8)));
+    await button.onclick();
+    assert.equal(el.reply.value, "reply " + i);
+    assert.equal(el.draft.hidden, true);
+    assert.equal(el.download.disabled, false);
+    assert.equal(el.previous.hidden, i === 0);
+    assert.equal(el.newer.hidden, i === 3);
+    assert.deepEqual([...stored.values()], [ids[i]]);
+    await el.draft.onclick();
+    assert.deepEqual(calls.slice(-2), ["/result/" + ids[i], "/patch/" + ids[i]]);
+  }
+  assert.equal(calls.filter((c) => c === "/run").length, 1);
+  assert.ok(!calls.includes("/latest"));
+  assert.deepEqual(insertions, []);
+  el.language.onclick();
+  assert.match(el.previous.textContent, /上一轮/);
+});
+
+test("a reverted patch can be inspected in both directions before a new branch is chosen", async () => {
+  const latest = { ...result, id: other, parent: id, patchBytes: 0, reply: "Reverted" };
+  const routes = {
+    "/run": latest,
+    ["/result/" + id]: result,
+    ["/patch/" + id]: "patch!",
+    ["/result/" + other]: latest,
+  };
+  const { el, calls } = await open(routes);
+  await el.run.onclick();
+  assert.equal(el.download.disabled, true);
+  await el.previous.onclick();
+  assert.equal(el.download.disabled, false);
+  await el.newer.onclick();
+  assert.equal(el.download.disabled, true);
+  assert.equal(el.status.textContent, "No net changes");
+  assert.ok(!calls.includes("/patch/" + other));
+  await el.previous.onclick();
+  el.difftab.onclick();
+  el.continue.onclick();
+  assert.equal(el.history.hidden, true);
+  el.brief.value = "Use another approach";
+  el.brief.oninput();
+  let body;
+  routes["/run"] = (request) => {
+    body = JSON.parse(request.body);
+    return { ...latest, id: "8b".repeat(16), reply: "Branched" };
+  };
+  await el.run.onclick();
+  assert.deepEqual(body, { brief: "Use another approach", mode: "patch", base, parent: id });
+  assert.equal(el.newer.hidden, true);
+  assert.equal(el.reply.value, "Branched");
+});
+
+test("a stale, mismatched or partial parent leaves the active result, draft and patch intact", async () => {
+  const expired = () => new Response(JSON.stringify({ error: "Expired" }), { status: 404 });
+  const routes = { "/run": { ...result, id: other, parent: id }, ["/patch/" + other]: "latest" };
+  const { el, stored, insertions, calls } = await open(routes);
+  await el.run.onclick();
+  el.reply.value = "my draft";
+  el.reply.oninput();
+  for (const [state, blob] of [
+    [expired(), null],
+    [{ ...result, id: other }, null],
+    [{ ...result, base: "0".repeat(40) }, null],
+    [{ ...result, status: "running" }, null],
+    [result, expired()],
+    [result, "short"],
+  ]) {
+    routes["/result/" + id] = state;
+    routes["/patch/" + id] = blob;
+    await el.previous.onclick();
+    assert.ok(el.error.textContent);
+    assert.equal(el.download.disabled, false);
+    assert.equal(el.reply.value, "my draft");
+    assert.equal(el.draft.hidden, false);
+    assert.deepEqual([...stored.values()], [other]);
+  }
+  assert.equal(calls.filter((p) => p === "/patch/" + id).length, 2);
+  assert.equal(calls.includes("/latest"), false);
+  assert.equal(insertions.length, 0);
+});
+
+test("disconnect discards delayed history reads and the temporary forward path", async () => {
+  let resolve, started;
+  const ready = new Promise((r) => (started = r));
+  const { el, stored } = await open({
+    "/run": { ...result, id: other, parent: id },
+    ["/patch/" + other]: "latest",
+    ["/result/" + id]: result,
+    ["/patch/" + id]: () =>
+      new Promise((r) => {
+        resolve = r;
+        started();
+      }),
+  });
+  await el.run.onclick();
+  const back = el.previous.onclick();
+  await ready;
+  assert.equal(el.run.disabled, true);
+  await el.disconnect.onclick();
+  resolve("patch!");
+  await back;
+  assert.equal(el.history.hidden, true);
+  assert.equal(el.download.disabled, true);
+  assert.equal(el.reply.value, "");
+  assert.equal(stored.size, 0);
+});
+
+test("a cleared editable reply stays editable after looking at a diff", async () => {
+  const { el } = await open({ "/run": result, ["/patch/" + id]: "patch!" });
+  await el.run.onclick();
+  el.reply.value = "";
+  el.reply.oninput();
+  el.difftab.onclick();
+  el.replytab.onclick();
+  assert.equal(el.replybox.hidden, false);
+  assert.equal(el.draft.disabled, true);
+  assert.equal(el.copy.disabled, true);
 });
 
 test("A completed message does not imply a new patch was created", async () => {

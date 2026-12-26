@@ -21,6 +21,10 @@ let returnTarget = null;
 let inserting = false;
 let pickup = null;
 let recoveryId = null;
+let viewed = null;
+let forward = [];
+let replyEdited = false;
+const isRunId = (s) => typeof s === "string" && /^[0-9a-f]{32}$/.test(s);
 let chinese = navigator.language.toLowerCase().startsWith("zh");
 const t = (en, zh) => (chinese ? zh : en);
 
@@ -162,6 +166,15 @@ function update() {
   $("recover").textContent = recoveryId
     ? t("Recover this tab’s run · ", "恢复当前标签页的任务 · ") + recoveryId.slice(0, 8)
     : t("Load latest run from this relay", "查看本机服务的最新任务");
+  const before = viewed?.parent,
+    after = forward.at(-1);
+  $("history").hidden = (!before && !after) || !!parentId;
+  $("previous").hidden = !before;
+  $("newer").hidden = !after;
+  $("previous").disabled = $("newer").disabled = running || inserting || checking;
+  if (before)
+    $("previous").textContent = t("← Previous run · ", "← 上一轮 · ") + before.slice(0, 8);
+  if (after) $("newer").textContent = t("Newer run · ", "下一轮 · ") + after.slice(0, 8) + " →";
   $("copy").disabled = running || !$("reply").value.trim();
   $("copy").textContent = returnTarget
     ? t("Copy reply", "复制回复")
@@ -188,8 +201,8 @@ function showDiff(on, round = false) {
   $("replytab").setAttribute("aria-pressed", String(!on && !round));
   $("difftab").setAttribute("aria-pressed", String(on));
   $("roundtab").setAttribute("aria-pressed", String(round));
-  $("empty").hidden = on || round || !!$("reply").value;
-  $("replybox").hidden = on || round || !$("reply").value;
+  $("empty").hidden = on || round || !!viewed;
+  $("replybox").hidden = on || round || !viewed;
   $("diff").hidden = !on;
   $("roundhint").hidden = $("round").hidden = !round;
   $("download").disabled = !patch || round;
@@ -199,6 +212,9 @@ function showDiff(on, round = false) {
 }
 
 function clearResult() {
+  viewed = null;
+  forward = [];
+  replyEdited = false;
   returnTarget = null;
   label("draftnotice", "", "");
   patch = null;
@@ -235,7 +251,12 @@ function preview(text, target = "diff") {
   $(target).scrollTop = $(target).scrollLeft = 0;
 }
 
-async function watch(state, epoch) {
+async function readPatch(id) {
+  const data = await ask("/patch/" + id, null, true);
+  return { data, text: await data.text() };
+}
+
+async function watch(state, epoch, prepared = null) {
   const id = state.id;
   while (state.status === "running") {
     if (!/^[0-9a-f]{32}$/.test(id)) throw new Error("Missing run reference.");
@@ -254,31 +275,28 @@ async function watch(state, epoch) {
   activeRun = null;
   stopping = false;
   update();
-  if (state.status === "cancelled") {
-    // Offer a retained parent only through explicit read-only recovery.
-    recoveryId = /^[0-9a-f]{32}$/.test(state.parent) ? state.parent : null;
+  const parent = isRunId(state.parent) && id !== state.parent ? state.parent : null;
+  if (state.status === "cancelled" || state.status === "failed") {
+    // Neither failure nor cancellation should leave the previous patch stranded.
+    recoveryId = parent;
     rememberJob(recoveryId);
     info.hasResult = false;
-    $("error").textContent = "";
-    label("status", "Stopped", "已停止");
+    $("error").textContent = state.status === "failed" ? state.error : "";
+    if (state.status === "failed") label("status", "Failed", "任务失败");
+    else label("status", "Stopped", "已停止");
     if (recoveryId)
       label(
         "meta",
         "No result saved. Recover the earlier patch below if still available.",
         "本轮结果已丢弃。可尝试恢复上轮补丁。",
       );
-    else
+    else if (state.status === "cancelled")
       label(
         "meta",
         "This run was stopped. No reply or patch was saved.",
         "本轮任务已停止，没有保留回复或补丁。",
       );
     return;
-  }
-  if (state.status === "failed") {
-    recoveryId = null;
-    rememberJob(null);
-    throw new Error(state.error);
   }
   if (state.status === "done") {
     const suffix = id.slice(0, 8) + " · " + state.mode + " · " + state.base.slice(0, 10);
@@ -293,8 +311,7 @@ async function watch(state, epoch) {
       }
     }
     if (state.patchBytes) {
-      const data = await ask("/patch/" + id, null, true);
-      const text = await data.text();
+      const { data, text } = prepared ?? (await readPatch(id));
       if (epoch !== generation) return;
       patch = data;
       patchId = id;
@@ -348,6 +365,7 @@ async function watch(state, epoch) {
           (patch ? "请到「代码改动」检查并保存合并补丁。" : "没有可保存的合并补丁。"),
       );
     }
+    viewed = { id, base: state.base, parent };
     $("reply").value = state.reply;
     label("meta", summary, zh);
     recoveryId = null;
@@ -381,6 +399,61 @@ async function watch(state, epoch) {
     label("status", "Ready", "就绪");
   }
 }
+
+// Walk only this patch chain. Fetch the requested result and all patch bytes
+// before replacing the visible run, since either can expire during navigation.
+async function switchRun(newer) {
+  const id = newer ? forward.at(-1) : viewed?.parent;
+  if (!viewed || !isRunId(id) || running || inserting || checking || parentId) return;
+  if (
+    replyEdited &&
+    !confirm(
+      t(
+        "Changing runs discards your edits to this reply. Continue?",
+        "切换任务将丢弃对当前回复的编辑。继续吗？",
+      ),
+    )
+  )
+    return;
+  const epoch = generation;
+  running = true;
+  update();
+  try {
+    const state = await ask("/result/" + id);
+    if (epoch !== generation) return;
+    if (
+      state.id !== id ||
+      state.status !== "done" ||
+      state.mode !== "patch" ||
+      state.base !== viewed.base ||
+      typeof state.reply !== "string" ||
+      !Number.isSafeInteger(state.patchBytes) ||
+      state.patchBytes < 0 ||
+      (newer ? state.parent !== viewed.id : !state.patchBytes)
+    )
+      throw new Error(
+        t("Cannot verify this run. Current result kept.", "无法核对这次任务，已保留当前结果。"),
+      );
+    const prepared = state.patchBytes ? await readPatch(id) : null;
+    if (epoch !== generation) return;
+    if (prepared && prepared.data.size !== state.patchBytes)
+      throw new Error(t("Incomplete patch. Current result kept.", "补丁不完整，已保留当前结果。"));
+    const trail = newer ? forward.slice(0, -1) : [...forward, viewed.id].slice(-3);
+    clearResult();
+    forward = trail;
+    rememberJob(id);
+    await watch(state, epoch, prepared);
+  } catch (err) {
+    if (epoch === generation) $("error").textContent = err.message;
+  } finally {
+    if (epoch === generation) {
+      running = false;
+      update();
+    }
+  }
+}
+$("previous").onclick = () => switchRun(false);
+$("newer").onclick = () => switchRun(true);
 
 async function withRun(action, source = null, expectedId = null, sent = "") {
   const epoch = generation;
@@ -534,7 +607,10 @@ $("brief").oninput = () => {
   rejectedSelection = false;
   update();
 };
-$("reply").oninput = update;
+$("reply").oninput = () => {
+  replyEdited = true;
+  update();
+};
 
 function cancelPickup() {
   if (pickup) clearTimeout(pickup.timer);

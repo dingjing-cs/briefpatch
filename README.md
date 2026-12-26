@@ -6,6 +6,8 @@ A fresh shallow clone of the current commit keeps the experiment separate from y
 
 [中文使用说明](GUIDE.zh-CN.md) · [How the runner works](runner.py) · [Protocol and limits](#protocol-and-limits)
 
+![Two rounds in the demo. Fix greeting, add tests, save one combined patch and review the text before sending it back.](rounds.svg)
+
 ## Try the offline example
 
 You need Git and Python 3.9 or newer. No pip packages or model account are needed for the demo.
@@ -66,6 +68,14 @@ Suppose the first run fixes a bug and Gemini suggests one more test. Review the 
 For a follow-up, the relay records the Git tree immediately after replaying the parent in the disposable clone. It compares the final files against that tree, even if the CLI has staged changes. This round's preview is read-only. It can show removed text, reports binary changes without binary payloads and may be shortened. If there is no difference, the tab stays hidden. If the comparison fails after generating the combined patch, the desk reports it separately and the patch remains available.
 
 Only a retained patch from this relay can be used. A missing run, moved commit or failed replay stops the follow-up before Codex starts. Keep copies of any results you need.
+
+### Go back to a working patch
+
+If a follow-up failed or you stopped it, use **Recover this tab’s run** to request the earlier patch. Check the short ID. If the follow-up completed, even if it removed every change, choose **Previous run** below the result. In the two-round demo, this takes you back to just the function fix. **Newer run** brings back the result with tests.
+
+Switching runs fetches the named result and its patch from the relay. It starts no job, inserts no Gemini draft and asks before discarding edits to a reply. An expired result leaves your current view available. The brief on the left stays editable for real projects. Check it before starting a task. The relay does not restore the old instructions.
+
+To try a different approach, open **Changes** on the earlier run and choose **Continue from this patch**. The desk hides history while a patch is attached. Use **Remove patch** to navigate again. Starting a job clears the path forward, as does refreshing or disconnecting. These links follow just the current chain. Other tabs also use the four shared slots and can cause an earlier result to expire.
 
 ## Optional Chrome extension
 

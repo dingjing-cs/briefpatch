@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 307" width="1040" height="307" role="img" aria-labelledby="title desc">
+  <title id="title">Two rounds, one patch</title>
+  <desc id="desc">Select a brief from Gemini. Codex edits greet.py in one copy. Carry that patch into a fresh copy for tests. Save one patch covering both files, and decide which words to return to Gemini.</desc>
+  <rect width="1040" height="307" rx="14" fill="#f1f5fc"/>
+  <g font-family="Segoe UI,Arial,sans-serif" fill="#122548">
+    <g font-size="16" font-weight="700" letter-spacing="1.4" fill="#435c83">
+      <text x="32" y="41">GEMINI SELECTION</text>
+      <text x="365" y="41">CODEX IN A FRESH COPY</text>
+      <text x="729" y="41">SAVED PATCH</text>
+    </g>
+    <path d="M50 87V186" stroke="#1d4dbe" stroke-width="3"/>
+    <g fill="#1d4dbe"><circle cx="50" cy="88" r="19"/><circle cx="50" cy="187" r="19"/></g>
+    <g fill="white" font-size="20" font-weight="700" text-anchor="middle"><text x="50" y="95">1</text><text x="50" y="194">2</text></g>
+    <g font-size="21" font-weight="600">
+      <text x="87" y="83">Trim names.</text>
+      <text x="87" y="110">Default to Guest.</text>
+      <text x="87" y="182">Keep the fix.</text>
+      <text x="87" y="209">Add two tests.</text>
+    </g>
+    <path d="M275 88h61l-9 -9m9 9 -9 9M275 187h61l-9 -9m9 9 -9 9" fill="none" stroke="#4b6390" stroke-width="2.5" stroke-linejoin="round"/>
+    <rect x="364" y="59" width="298" height="74" rx="8" fill="white"/>
+    <rect x="364" y="158" width="298" height="74" rx="8" fill="white"/>
+    <g font-family="Consolas,monospace" font-size="18">
+      <text x="380" y="87" font-weight="700">greet.py</text>
+      <text x="380" y="115" fill="#006744">+ name.strip() or "Guest"</text>
+      <text x="380" y="186" font-weight="700">test_greet.py</text>
+      <text x="380" y="214" fill="#006744">+ test_blank, test_padded</text>
+    </g>
+    <path d="M668 94h20q10 0 10 10v83q0 10 -10 10h-20M698 146h22l-9 -9m9 9 -9 9" fill="none" stroke="#1d4dbe" stroke-width="2.5" stroke-linejoin="round"/>
+    <rect x="731" y="59" width="279" height="173" rx="9" fill="#16346b"/>
+    <g fill="white" font-family="Consolas,monospace" font-size="21">
+      <text x="752" y="96" font-weight="700" font-size="15" fill="#ffd365">briefpatch-77c17a7d.patch</text>
+      <path d="M752 115h234" stroke="#728bb8"/>
+      <text x="752" y="154">~ greet.py</text>
+      <text x="752" y="195">+ test_greet.py</text>
+    </g>
+    <path d="M32 254h976" stroke="#c6d3e6"/>
+    <path d="M53 279H33l7 -7m-7 7 7 7" fill="none" stroke="#1d4dbe" stroke-width="2.5" stroke-linejoin="round"/>
+    <text x="69" y="286" font-size="20"><tspan font-weight="700">Back to Gemini</tspan><tspan dx="19">Review the reply, edit it, then decide whether to send it.</tspan></text>
+  </g>
+</svg>
