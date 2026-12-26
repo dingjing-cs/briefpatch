@@ -38,7 +38,7 @@ Omit `--allow-patch` to enforce review-only runs. If your system uses `python3`,
 
 1. In Gemini, ask for a plan and acceptance criteria. Paste the relevant part into the desk, or use the optional extension below.
 2. Verify the repository and revision displayed at the top. Remove anything you do not want sent to Codex. Choose **Review only** or **Generate a patch**, then **Send to Codex**.
-3. Inspect **Codex reply** and **Changes**. The reply is editable. **Copy reply for Gemini** copies just that text. Paste it into the conversation when ready. Nothing posts automatically.
+3. Inspect **Codex reply** and **Changes**. Edit the reply, then copy it to your chat. The extension can also insert an unsent draft in the original Gemini tab. Neither path posts a message.
 4. Save the patch if you want it. Inspect the full file, especially binary changes. From a clean checkout at the displayed revision, check it before applying.
 
 ```sh
@@ -53,7 +53,13 @@ The demo patch applies only to its sample. For a second real run, commit any cha
 
 In Chrome 109+ open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Pick this repository folder, which contains [manifest.json](manifest.json). Select text on `https://gemini.google.com/`, right-click, and choose **Review in BriefPatch**. The extension opens the desk with that selection. The toolbar icon opens a blank desk.
 
-The extension uses [context menus](https://developer.chrome.com/docs/extensions/reference/api/contextMenus) for selected text, [session storage](https://developer.chrome.com/docs/extensions/reference/api/storage) for pending drafts and the current key, and a loopback host permission for relay requests. The code talks only to port 47291. It does not read cookies or scrape the chat. Selection opens a draft. Only clicking the run button launches a task.
+### Return a draft
+
+After a run started from a selection in an existing Gemini thread, edit the reply and click **Insert draft**. Confirm to share the visible text with that page. Gemini can read it as soon as it is inserted. Check the text, formatting and recipient in Gemini before you press Send. The extension does not attach the patch.
+
+This is experimental. It checks the original tab and full URL, then looks for one visible, empty editor. It stops if you switched threads, started typing, or the page layout is unfamiliar. Use **Copy reply** for manual paste if needed. Check the editor first if insertion could not be verified. New chats, pasted tasks, restored results and the demo support copy only.
+
+The extension uses [context menus](https://developer.chrome.com/docs/extensions/reference/api/contextMenus) for selected text, [session storage](https://developer.chrome.com/docs/extensions/reference/api/storage) for the pending selection, tab reference and current key, and a loopback host permission for relay requests to port 47291. The context menu grants temporary [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) access. Only the confirmed return step uses [scripting](https://developer.chrome.com/docs/extensions/reference/api/scripting) to run [the editor helper](draft.js) once. No permanent Gemini host permission, transcript watcher or cookie access is needed.
 
 ## Protocol and limits
 
@@ -71,7 +77,9 @@ python -B -m unittest -v
 node --test test_selection.cjs
 ```
 
-The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension event handlers against a fake Chrome API. Neither uses model quota. To check a live installation, start with a tiny repository and ask for one documented change. Confirm that the original working tree is untouched and that the downloaded patch passes `git apply --check`.
+The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension against a fake Chrome API and simulated editors. It cannot check the current Gemini layout.
+
+With Codex installed, run `python -B smoke_cli.py` for a separate compatibility check. It sends both modes through the installed CLI with an empty temporary home and a loopback Responses fixture. It checks prompt transport and UTF-8 replies without asking a model to edit files. For a live test, start with a tiny repository and ask for one documented change. Confirm that the original working tree is untouched and that the downloaded patch passes `git apply --check`.
 
 Issues with a minimal reproduction are welcome. Include the OS and CLI versions and remove any keys, proprietary files and private conversations.
 

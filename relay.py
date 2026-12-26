@@ -17,6 +17,7 @@ FILES = {
     "/": ("index.html", "text/html"),
     "/desk.css": ("desk.css", "text/css"),
     "/desk.js": ("desk.js", "text/javascript"),
+    "/draft.js": ("draft.js", "text/javascript"),
     "/fold.svg": ("fold.svg", "image/svg+xml"),
 }
 
@@ -47,7 +48,9 @@ class Desk:
         text = data["brief"]
         if (
             not isinstance(text, str)
-            or not 1 <= len(text.strip()) <= 16000
+            or not text.strip()
+            or len(text) > 16000
+            or any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
             or "\0" in text
         ):
             return 400, {"error": "Enter a brief of 1–16,000 characters."}
@@ -81,7 +84,7 @@ class Desk:
                     base=result["base"],
                     patchBytes=len(self.patch),
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - end the job even on unexpected errors
             message = (
                 str(exc) if isinstance(exc, RunError) else "Check the relay terminal."
             )

@@ -1,5 +1,5 @@
 "use strict";
-const $ = id => document.getElementById(id);
+const $ = (id) => document.getElementById(id);
 const extension = location.protocol === "chrome-extension:";
 const origin = extension ? "http://127.0.0.1:47291" : location.origin;
 let token = "";
@@ -8,11 +8,16 @@ let patch = null;
 let running = false;
 let generation = 0;
 let pendingSelection = "";
+let selectionSource = null;
+let returnTarget = null;
+let inserting = false;
 
 async function ask(path, body, raw = false) {
   const opts = {
-    headers: {Authorization: "Bearer " + token},
-    credentials: "omit", redirect: "error", cache: "no-store",
+    headers: { Authorization: "Bearer " + token },
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
     signal: AbortSignal.timeout(10000),
   };
   if (body) {
@@ -21,8 +26,11 @@ async function ask(path, body, raw = false) {
     opts.body = JSON.stringify(body);
   }
   let res;
-  try { res = await fetch(origin + path, opts); }
-  catch { throw new Error("Cannot reach the local relay. Check the terminal and reconnect."); }
+  try {
+    res = await fetch(origin + path, opts);
+  } catch {
+    throw new Error("Cannot reach the local relay. Check the terminal and reconnect.");
+  }
   if (!res.ok) throw new Error((await res.json()).error || "Relay request failed.");
   return raw ? res.blob() : res.json();
 }
@@ -35,7 +43,9 @@ function update() {
   $("brief").readOnly = running || !!info?.demo;
   $("reset").disabled = running;
   $("copy").disabled = running || !$("reply").value.trim();
-  $("copy").textContent = "Copy reply for Gemini";
+  $("copy").textContent = returnTarget ? "Copy reply" : "Copy reply for Gemini";
+  $("draft").disabled = $("copy").disabled || inserting;
+  $("draft").hidden = $("draftnotice").hidden = !returnTarget || $("replybox").hidden;
   $("download").disabled = $("difftab").disabled = !patch;
   $("run").textContent = running ? "Working…" : info?.demo ? "Run example" : "Send to Codex";
 }
@@ -46,9 +56,12 @@ function showDiff(on) {
   $("empty").hidden = on || !!$("reply").value;
   $("replybox").hidden = on || !$("reply").value;
   $("diff").hidden = !on;
+  $("draft").hidden = $("draftnotice").hidden = !returnTarget || $("replybox").hidden;
 }
 
 function clearResult() {
+  returnTarget = null;
+  $("draftnotice").textContent = "";
   patch = null;
   $("reply").value = "";
   $("meta").textContent = "";
@@ -77,7 +90,7 @@ async function watch(state, epoch) {
     $("status").textContent = "Running";
     running = true;
     update();
-    await new Promise(resolve => setTimeout(resolve, 1100));
+    await new Promise((resolve) => setTimeout(resolve, 1100));
     if (epoch !== generation) return;
     state = await ask("/latest");
     if (epoch !== generation) return;
@@ -86,7 +99,7 @@ async function watch(state, epoch) {
   if (state.status === "failed") throw new Error(state.error);
   if (state.status === "done") {
     $("reply").value = state.reply;
-    $("meta").textContent = "Latest run · " + state.mode + " · " + state.base.slice(0,10);
+    $("meta").textContent = "Latest run · " + state.mode + " · " + state.base.slice(0, 10);
     if (state.patchBytes) {
       const data = await ask("/patch/" + id, null, true);
       const text = await data.text();
@@ -104,20 +117,28 @@ async function watch(state, epoch) {
   }
 }
 
-async function withRun(action) {
+async function withRun(action, source = null) {
   const epoch = generation;
   running = true;
   update();
   try {
     const result = await action();
     if (epoch === generation) await watch(result, epoch);
+    if (epoch === generation && source && $("reply").value) {
+      returnTarget = source;
+      $("draftnotice").textContent =
+        "Insert draft shares the editable reply with the original Gemini chat. Review it here first. You still press Send in Gemini.";
+    }
   } catch (err) {
     if (epoch !== generation) return;
     $("status").textContent = "Check relay";
     $("error").textContent = err.message;
     showDiff(false);
   } finally {
-    if (epoch === generation) { running = false; update(); }
+    if (epoch === generation) {
+      running = false;
+      update();
+    }
   }
 }
 
@@ -127,36 +148,48 @@ async function pair(key) {
   try {
     token = key.trim();
     info = await ask("/info");
-    if (extension) await chrome.storage.session.set({relayKey:token});
+    if (extension) await chrome.storage.session.set({ relayKey: token });
     $("key").value = "";
     $("pair").hidden = true;
     $("disconnect").hidden = $("desk").hidden = false;
-    $("repo").textContent = info.project + " @ " + info.base.slice(0,10);
+    $("repo").textContent = info.project + " @ " + info.base.slice(0, 10);
     $("notice").hidden = !info.demo;
     $("brief").value = info.demo ? info.example : pendingSelection;
-    if (!info.demo) pendingSelection = "";
+    const fromSelection = !!pendingSelection && !info.demo;
+    pendingSelection = "";
+    if (!fromSelection) selectionSource = null;
     $("patchmode").disabled = !info.allowPatch;
     $("mode").value = info.demo ? "patch" : "review";
     $("reset").hidden = info.demo;
-    $("privacy").textContent = info.demo ? "Only the built-in sample runs. Switch modes to compare outcomes." :
-      "Codex can read committed files and receives this text. Only use a trusted repository.";
-    $("hint").textContent = info.demo ? "A short sample plan for a two-line Python function." :
-      "Edit your selection or paste a plan before sending.";
+    $("privacy").textContent = info.demo
+      ? "Only the built-in sample runs. Switch modes to compare outcomes."
+      : "Codex can read committed files and receives this text. Only use a trusted repository.";
+    $("hint").textContent = info.demo
+      ? "A short sample plan for a two-line Python function."
+      : "Edit your selection or paste a plan before sending.";
     clearResult();
-    await withRun(() => ask("/latest"));
+    // Keep an unrelated answer out of the desk opened for this selection.
+    if (fromSelection) $("status").textContent = "Ready";
+    else await withRun(() => ask("/latest"));
   } catch (err) {
     token = "";
     $("pairerror").textContent = err.message;
     if (extension) await chrome.storage.session.remove("relayKey");
-  } finally { $("pair").querySelector("button").disabled = false; }
+  } finally {
+    $("pair").querySelector("button").disabled = false;
+  }
 }
 
-$("pair").addEventListener("submit", e => {e.preventDefault(); pair($("key").value);});
+$("pair").addEventListener("submit", (e) => {
+  e.preventDefault();
+  pair($("key").value);
+});
 $("disconnect").onclick = async () => {
   generation++;
   running = false;
   token = "";
   info = null;
+  selectionSource = null;
   $("repo").textContent = "Local desk";
   $("brief").value = "";
   clearResult();
@@ -164,14 +197,43 @@ $("disconnect").onclick = async () => {
   $("pair").hidden = false;
   if (extension) await chrome.storage.session.remove("relayKey");
 };
-$("reset").onclick = () => { $("brief").value = ""; update(); $("brief").focus(); };
+$("reset").onclick = () => {
+  $("brief").value = "";
+  selectionSource = null;
+  returnTarget = null;
+  update();
+  $("brief").focus();
+};
 $("brief").oninput = $("reply").oninput = update;
 $("run").onclick = () => {
   if (running) return;
-  if (($("reply").value || patch) && !confirm("Replace the latest result? Save any patch or edits first.")) return;
+  if (
+    ($("reply").value || patch) &&
+    !confirm("Replace the latest result? Save any patch or edits first.")
+  )
+    return;
   clearResult();
-  const data = {brief:$("brief").value, mode:$("mode").value, base:info.base};
-  withRun(() => ask("/run", data));
+  const data = { brief: $("brief").value, mode: $("mode").value, base: info.base };
+  withRun(() => ask("/run", data), info.demo ? null : selectionSource);
+};
+$("draft").onclick = async () => {
+  if (!extension || !returnTarget || inserting || running || $("replybox").hidden) return;
+  const target = returnTarget;
+  const reply = $("reply").value;
+  if (
+    !reply.trim() ||
+    !confirm("Share the visible reply with the original Gemini tab as an unsent draft?")
+  )
+    return;
+  inserting = true;
+  update();
+  try {
+    const message = await returnDraft(target, reply);
+    if (returnTarget === target) $("draftnotice").textContent = message;
+  } finally {
+    inserting = false;
+    update();
+  }
 };
 $("difftab").onclick = () => showDiff(true);
 $("replytab").onclick = () => showDiff(false);
@@ -182,7 +244,8 @@ $("copy").onclick = async () => {
   } catch {
     showDiff(false);
     $("reply").select();
-    $("error").textContent = "The browser blocked clipboard access. Copy the selected text manually.";
+    $("error").textContent =
+      "The browser blocked clipboard access. Copy the selected text manually.";
   }
 };
 $("download").onclick = () => {
@@ -198,11 +261,13 @@ async function restore() {
   if (!extension) return;
   const id = location.hash.slice(1);
   if (/^[0-9a-f-]{36}$/.test(id)) {
-    pendingSelection = (await chrome.storage.session.get(id))[id] || "";
+    const entry = (await chrome.storage.session.get(id))[id];
+    pendingSelection = entry?.text || "";
+    selectionSource = entry?.source || null;
     await chrome.storage.session.remove(id);
     history.replaceState(null, "", location.pathname);
   }
-  const {relayKey} = await chrome.storage.session.get("relayKey");
+  const { relayKey } = await chrome.storage.session.get("relayKey");
   if (relayKey) await pair(relayKey);
 }
 restore();

@@ -1,10 +1,10 @@
 {
   "name": "BriefPatch",
   "description": "Review selected Gemini text in a local Codex desk. Run only after approval.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minimum_chrome_version": "109",
   "manifest_version": 3,
-  "permissions": ["contextMenus", "storage"],
+  "permissions": ["contextMenus", "storage", "activeTab", "scripting"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": { "service_worker": "selection.js" },
   "action": { "default_title": "Open BriefPatch" }

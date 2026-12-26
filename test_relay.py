@@ -133,7 +133,7 @@ class HTTP(unittest.TestCase):
         ).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.valid = dict(brief=DEMO_BRIEF, base="demo", mode="patch")
+        self.valid = {"brief": DEMO_BRIEF, "base": "demo", "mode": "patch"}
 
     def request(self, path, data=None, **headers):
         conn = http.client.HTTPConnection(
@@ -152,7 +152,7 @@ class HTTP(unittest.TestCase):
         return res.status, content
 
     def test_static_allowlist(self):
-        for path in ("/", "/desk.js", "/desk.css", "/fold.svg"):
+        for path in ("/", "/desk.js", "/draft.js", "/desk.css", "/fold.svg"):
             code, body = self.request(path, Authorization="")
             self.assertEqual(code, 200)
             self.assertNotIn(self.desk.key.encode(), body)
@@ -176,6 +176,8 @@ class HTTP(unittest.TestCase):
         for override, status in [
             ({"brief": " "}, 400),
             ({"brief": "a" * 16001}, 400),
+            ({"brief": "a" + " " * 16000}, 400),
+            ({"brief": "bad\ud800"}, 400),
             ({"mode": "full"}, 403),
             ({"base": "old"}, 409),
             ({"path": ".."}, 400),
@@ -192,7 +194,7 @@ class HTTP(unittest.TestCase):
 
         def wait(*args):
             stop.wait(timeout=5)
-            return dict(reply="finished", patch=b"mock patch", base="test")
+            return {"reply": "finished", "patch": b"mock patch", "base": "test"}
 
         self.desk.executor = wait
         try:
