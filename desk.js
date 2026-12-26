@@ -6,6 +6,7 @@ let token = "";
 let info = null;
 let patch = null;
 let patchId = null;
+let fileView = null;
 let canContinue = false;
 let parentId = null;
 let lastSent = "";
@@ -50,6 +51,7 @@ function localize() {
   );
   $("diff").setAttribute("aria-label", t("Patch preview", "补丁预览"));
   $("round").setAttribute("aria-label", t("This round", "仅本轮"));
+  if (fileView) describeScope();
   update();
 }
 $("language").onclick = () => {
@@ -204,6 +206,8 @@ function showDiff(on, round = false) {
   $("empty").hidden = on || round || !!viewed;
   $("replybox").hidden = on || round || !viewed;
   $("diff").hidden = !on;
+  $("files").hidden = !on || !fileView || fileView.files.length < 2;
+  $("scope").hidden = !on || !fileView;
   $("roundhint").hidden = $("round").hidden = !round;
   $("download").disabled = !patch || round;
   $("preflight").hidden = !on || !patchId;
@@ -219,6 +223,9 @@ function clearResult() {
   label("draftnotice", "", "");
   patch = null;
   patchId = null;
+  fileView = null;
+  $("file").replaceChildren();
+  $("scope").textContent = "";
   canContinue = false;
   parentId = null;
   lastSent = "";
@@ -236,6 +243,94 @@ function clearResult() {
   showDiff(false);
   update();
 }
+
+// Navigation is over the complete downloaded Git diff, before preview limits.
+// Paths are opaque display text. Never use them as filesystem or API arguments.
+function indexPatch(text) {
+  const files = [];
+  let count = 0;
+  for (const match of text.matchAll(/^diff --git /gm)) {
+    count++;
+    if (count > 501) continue;
+    if (files.length) files.at(-1).end = match.index;
+    if (count === 501) continue;
+    const start = match.index;
+    const head = text
+      .slice(start, start + 1024)
+      .split("\n", 1)[0]
+      .slice(11);
+    const middle = head.indexOf(" b/");
+    const name =
+      head.startsWith("a/") && middle >= 2 && head.slice(2, middle) === head.slice(middle + 3)
+        ? head.slice(2, middle)
+        : head;
+    files.push({ start, end: text.length, name });
+  }
+  return { text, files, count, containsBinary: /^GIT binary patch$/m.test(text) };
+}
+
+function describeScope() {
+  const { all, files, count, binary, short, selected } = fileView;
+  all.textContent = t("Combined patch", "合并补丁") + " · " + count;
+  const note = [];
+  if (selected)
+    note.push(
+      t(
+        "Single file preview. All actions use the combined patch.",
+        "只预览这个文件。检查、保存和后续修改仍使用整个补丁。",
+      ),
+    );
+  if (count > files.length)
+    note.push(t("Only the first 500 files are listed.", "列表仅显示前 500 个文件。"));
+  if (binary)
+    note.push(
+      t("Binary data hidden. Inspect the original patch.", "二进制数据已折叠，请核查原补丁。"),
+    );
+  else if (fileView.containsBinary)
+    note.push(t("Another file contains binary changes.", "其他文件中含二进制改动。"));
+  if (short)
+    note.push(
+      t(
+        "Preview shortened. Save the patch to read it in full.",
+        "预览已截断，请保存补丁查看全文。",
+      ),
+    );
+  $("scope").className = fileView.containsBinary || short || count > files.length ? "warn" : "";
+  $("scope").textContent = note.join(" ");
+}
+
+function showFile() {
+  if (!fileView) return;
+  const item = fileView.files[Number($("file").value) - 1];
+  fileView.selected = !!item;
+  const raw = item ? fileView.text.slice(item.start, item.end) : fileView.text;
+  // Git encodes each binary body up to the next unindented file header.
+  const shown = raw.replace(
+    /^GIT binary patch\n[\s\S]*?(?=^diff --git |(?![\s\S]))/gm,
+    "GIT binary patch\n",
+  );
+  fileView.binary = /^GIT binary patch$/m.test(raw);
+  fileView.short = shown.length > 80000 || shown.split("\n", 1601).length > 1600;
+  preview(shown);
+  describeScope();
+}
+
+function loadFiles(text) {
+  fileView = indexPatch(text);
+  fileView.all = document.createElement("option");
+  const { files, all } = fileView;
+  all.value = "0";
+  $("file").replaceChildren(all);
+  files.forEach((file, i) => {
+    const option = document.createElement("option");
+    option.value = String(i + 1);
+    option.textContent = i + 1 + " · " + file.name;
+    $("file").append(option);
+  });
+  $("file").value = "0";
+  showFile();
+}
+$("file").onchange = showFile;
 
 function preview(text, target = "diff") {
   const frag = document.createDocumentFragment();
@@ -337,12 +432,12 @@ async function watch(state, epoch, prepared = null) {
           "Run a local Git check without applying anything.",
           "只在本机检查，不应用补丁。",
         );
-      preview(text);
+      loadFiles(text);
       summary += " · " + patch.size.toLocaleString() + " bytes";
       zh += " · " + patch.size.toLocaleString() + " 字节";
-      if (text.length > 80000 || text.split("\n").length > 1600) {
-        summary += " · preview shortened";
-        zh += " · 预览已截断";
+      if (fileView.short) {
+        summary += " · combined preview shortened";
+        zh += " · 合并预览已截断";
       }
     }
     if (state.parent && state.round?.text) {

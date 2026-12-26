@@ -56,6 +56,12 @@ The optional check runs [git status with optional locks disabled](https://git-sc
 
 The first check disables automatic line-ending conversion. If that fails, a second dry run enables [core.autocrlf](https://git-scm.com/docs/git-config) for that command only. When both fail, the relay tests the reverse direction with and without conversion. A reverse match is a clue that the patch may already be present. Inspect the files before trying again. Neither diagnostic is a clean result. These checks leave your files, Git index and saved configuration untouched. Your own Git settings may differ. Results can become stale, and a successful check says nothing about whether the code works.
 
+### Review one file in a large patch
+
+Open **Changes** after the second demo run. Select `test_greet.py` in **Preview**. You can read just the tests while keeping the function fix in the same patch. Switch back to **Combined patch** to see both files. **Check**, **Save patch** and **Continue from this patch** always operate on the entire combined patch.
+
+The desk finds file headers in the full download before limiting each view to 80,000 characters and 1,600 lines. This lets you inspect later files when the combined preview stops early. Binary payloads are hidden in the preview and kept in the download. A warning stays visible when a different file includes binary data. The menu lists up to 500 Git diff sections and can show quoted paths or both sides of a rename. It is a reading aid. Check the full patch locally before using it.
+
 ## Continue a patch
 
 Suppose the first run fixes a bug and Gemini suggests one more test. Review the full patch, downloading it if the preview is shortened. Only reuse changes you trust, especially new scripts, configuration and repository instructions.

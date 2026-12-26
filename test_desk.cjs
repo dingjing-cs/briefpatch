@@ -564,6 +564,98 @@ test("Two-round demo restores the first task and does not offer a third", async 
   assert.equal(el.draft.hidden, true);
 });
 
+function sliceOfDiff(el) {
+  return el.diff.children[0].children.map((line) => line.textContent).join("\n");
+}
+
+test("read a later file beyond both preview limits without filtering the download", async () => {
+  const second = "diff --git a/new test.js b/new test.js\n+trailing change\n";
+  const first = "diff --git a/large b/large\n" + ("+" + "x".repeat(55) + "\n").repeat(2000);
+  const text = first + second;
+  const { el, ctx, calls } = await open({
+    "/run": { ...result, patchBytes: text.length },
+    ["/patch/" + id]: text,
+  });
+  await el.run.onclick();
+  assert.equal(el.files.hidden, true);
+  el.difftab.onclick();
+  assert.equal(el.files.hidden, false);
+  assert.equal(el.file.children.length, 3);
+  assert.equal(el.file.children[2].textContent, "2 · new test.js");
+  assert.match(el.scope.textContent, /shortened/);
+  assert.doesNotMatch(sliceOfDiff(el), /trailing/);
+  el.file.value = "2";
+  el.file.onchange();
+  assert.equal(sliceOfDiff(el), second);
+  assert.match(el.scope.textContent, /combined patch/);
+  assert.doesNotMatch(el.scope.textContent, /shortened/);
+  el.language.onclick();
+  assert.match(el.scope.textContent, /整个补丁/);
+  assert.equal(el.file.value, "2");
+  el.replytab.onclick();
+  assert.equal(el.scope.hidden, true);
+  el.difftab.onclick();
+  assert.equal(sliceOfDiff(el), second);
+  let saved;
+  ctx.URL = {
+    createObjectURL: (blob) => {
+      saved = blob;
+      return "blob:fixture";
+    },
+    revokeObjectURL() {},
+  };
+  ctx.document.createElement = () => ({ click() {} });
+  el.download.onclick();
+  assert.equal(await saved.text(), text);
+  assert.deepEqual(calls, ["/info", "/run", "/patch/" + id]);
+  await el.disconnect.onclick();
+  assert.equal(el.files.hidden, true);
+  assert.equal(el.file.children.length, 0);
+});
+
+test("fold binary payloads and keep user text that resembles a Git marker", async () => {
+  const part =
+    "diff --git a/logo b/logo\nGIT binary patch\nliteral 3\n" + "raw".repeat(40000) + "\n\n";
+  const next = "diff --git a/a b/a\n+diff --git a/a b/b\n+GIT binary patch\n+hello\n";
+  const text = part + next;
+  const { el } = await open({
+    "/run": { ...result, patchBytes: text.length },
+    ["/patch/" + id]: text,
+  });
+  await el.run.onclick();
+  el.difftab.onclick();
+  assert.equal(el.file.children.length, 3);
+  assert.match(el.scope.textContent, /Binary/);
+  assert.doesNotMatch(sliceOfDiff(el), /raw/);
+  assert.ok(sliceOfDiff(el).endsWith(next));
+  el.file.value = "1";
+  el.file.onchange();
+  assert.equal(sliceOfDiff(el), "diff --git a/logo b/logo\nGIT binary patch\n");
+  el.file.value = "2";
+  el.file.onchange();
+  assert.match(el.scope.textContent, /Another file contains binary/);
+  assert.equal(sliceOfDiff(el), next);
+});
+
+test("limit the menu and stop its final preview before any unlisted file", async () => {
+  const text = Array.from(
+    { length: 505 },
+    (_, i) => "diff --git a/" + i + " b/" + i + "\n+" + i + "\n",
+  ).join("");
+  const { el } = await open({
+    "/run": { ...result, patchBytes: text.length },
+    ["/patch/" + id]: text,
+  });
+  await el.run.onclick();
+  el.difftab.onclick();
+  assert.equal(el.file.children.length, 501);
+  assert.match(el.file.children[0].textContent, /505/);
+  assert.match(el.scope.textContent, /500/);
+  el.file.value = "500";
+  el.file.onchange();
+  assert.equal(sliceOfDiff(el), "diff --git a/499 b/499\n+499\n");
+});
+
 test("This round only shows the difference and never changes the patch being saved", async () => {
   const routes = {
     "/run": {
