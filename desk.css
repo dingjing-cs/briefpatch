@@ -50,6 +50,9 @@ select {margin-top:7px}
 pre,code {font-family:"Cascadia Mono",Consolas,monospace;font-size:14px}
 #diff {overflow:auto;margin:0;line-height:1.65;background:#f6f8fc;max-height:55vh}
 #diff span {display:block;width:max-content;min-width:100%;padding:0 10px;min-height:1.65em}
+#preflight {margin-top:10px;background:var(--paper);padding:9px 12px;font-size:14px;color:var(--quiet);border-radius:6px}
+#check {margin-right:8px}
+#outcome.warn {color:#8c4310}
 .add {background:#d9f6e8;color:#154f3c}
 .del {background:#ffe8e5;color:#842f27}
 .hunk {background:#deeaff;color:#254285}

@@ -161,7 +161,9 @@ test("Only plain text enters the original draft, with no submission", async () =
     field.tagName = tag;
     field.value = "";
     const text = "笔记\n<more> & 'test'";
-    assert.match(await ctx.returnDraft(source, text), /Draft inserted/);
+    const [en, zh] = await ctx.returnDraft(source, text);
+    assert.match(en, /Draft inserted/);
+    assert.match(zh, /手动发送/);
     assert.equal(tag === "DIV" ? field.textContent : field.value, text);
     assert.deepEqual(activated, [17]);
   }
@@ -175,7 +177,7 @@ test("Paragraph editors use one line per paragraph, including empty lines", asyn
       .map((textContent) => ({ nodeName: "P", textContent, querySelector: () => null }));
     field.textContent = text.replace(/\n/g, "");
   };
-  assert.match(await ctx.returnDraft(source, "one\n\n  two"), /Draft inserted/);
+  assert.match((await ctx.returnDraft(source, "one\n\n  two"))[0], /Draft inserted/);
 });
 
 test("A changed line break cannot be reported as a successful insertion", async () => {
@@ -183,7 +185,7 @@ test("A changed line break cannot be reported as a successful insertion", async 
   ctx.document.execCommand = (_name, _ui, text) => {
     field.textContent = text.replace("\n", "\n\n");
   };
-  assert.match(await ctx.returnDraft(source, "one\n  two"), /could not be verified/);
+  assert.match((await ctx.returnDraft(source, "one\n  two"))[0], /could not be verified/);
   assert.deepEqual(activated, []);
 });
 
@@ -225,7 +227,8 @@ test("A changed conversation, existing draft or ambiguous editor prevents insert
       };
     const before = field.textContent;
     const result = await ctx.returnDraft(source, "Do not insert");
-    assert.ok(!result.includes("Draft inserted"));
+    assert.doesNotMatch(result[0], /Draft inserted/);
+    assert.doesNotMatch(result[1], /草稿已填入/);
     assert.equal(field.textContent, change === "draftOnFocus" ? "Restored" : before);
     assert.equal(activated.length, 0);
   }

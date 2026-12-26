@@ -13,34 +13,35 @@
   <header>
     <strong><img src="fold.svg" alt="">BriefPatch</strong>
     <div id="repo">Local desk</div>
-    <button class="link" id="disconnect" hidden>Disconnect</button>
+    <button class="link" id="language">中文</button>
+    <button class="link" id="disconnect" data-zh="断开连接" hidden>Disconnect</button>
   </header>
   <main>
     <form id="pair">
-      <h1>Connect your local desk</h1>
-      <p>Start the relay from the BriefPatch folder. Try a local demo with no model calls.</p>
+      <h1 data-zh="连接本机工作台">Connect your local desk</h1>
+      <p data-zh="在 BriefPatch 目录下运行这条命令即可试用示例，全程不调用模型。">Start the relay from the BriefPatch folder. Try a local demo with no model calls.</p>
       <pre>python relay.py --demo</pre>
-      <label for="key">Pairing key from the terminal</label>
+      <label for="key" data-zh="终端显示的配对密钥">Pairing key from the terminal</label>
       <div class="pairrow">
         <input id="key" type="password" required autocomplete="off" spellcheck="false">
-        <button>Connect</button>
+        <button data-zh="连接">Connect</button>
       </div>
       <p id="pairerror" role="alert"></p>
-      <p class="fine">Ready for your own project? Start the relay with <code>--repo PATH</code> instead. Only committed files from HEAD are used.</p>
+      <p class="fine" data-zh="使用自己的项目时，启动参数改为 --repo 项目路径。只会使用 HEAD 已提交的文件。">For your own project, start the relay with --repo PATH. Only committed files from HEAD are used.</p>
     </form>
     <div id="desk" hidden>
-      <div id="notice" hidden>Local demo · This fixed example runs without Codex. No files in your project change.</div>
+      <div id="notice" hidden data-zh="本机示例 · 只运行固定任务，不调用 Codex，也不改动你的项目。">Local demo · This fixed example runs without Codex. No files in your project change.</div>
       <div class="bench">
         <section class="left">
-          <h2><label for="brief">Gemini brief</label></h2>
+          <h2><label for="brief" data-zh="Gemini 的方案">Gemini brief</label></h2>
           <p id="hint">Paste a plan or open a selection from Gemini. Edit it before sending.</p>
           <textarea id="brief" spellcheck="false" placeholder="What should Codex do in this snapshot?" maxlength="16000"></textarea>
-          <aside><span id="count"></span><button id="reset" class="link">Clear</button></aside>
+          <aside><span id="count"></span><button id="reset" class="link" data-zh="清空">Clear</button></aside>
           <div class="bottom">
-            <label for="mode">Run mode</label>
+            <label for="mode" data-zh="运行方式">Run mode</label>
             <select id="mode">
-              <option value="review">Review only</option>
-              <option id="patchmode" value="patch">Generate a patch</option>
+              <option value="review" data-zh="只读审查">Review only</option>
+              <option id="patchmode" value="patch" data-zh="生成补丁">Generate a patch</option>
             </select>
             <p id="privacy">Codex receives this text and can read committed files. Only use a trusted repository.</p>
             <button id="run" disabled>Send to Codex</button>
@@ -48,32 +49,36 @@
         </section>
         <section class="right">
           <div class="tabs" aria-label="Review output">
-            <button id="replytab" aria-pressed="true">Codex reply</button>
-            <button id="difftab" aria-pressed="false" disabled>Changes</button>
+            <button id="replytab" data-zh="Codex 回复" aria-pressed="true">Codex reply</button>
+            <button id="difftab" data-zh="代码改动" aria-pressed="false" disabled>Changes</button>
             <span role="status" id="status">Ready</span>
           </div>
           <div class="result" id="empty">
             <img src="fold.svg" alt="">
-            <h2>Review before sharing</h2>
-            <p>Check the answer, inspect any changes and copy only the text you want to bring back to Gemini.</p>
+            <h2 data-zh="先检查，再分享">Review before sharing</h2>
+            <p data-zh="核对回复和代码改动，只把你愿意分享的文字带回 Gemini。">Check the answer, inspect any changes and copy only the text you want to bring back to Gemini.</p>
             <button class="link" id="recover" hidden>Load last run</button>
           </div>
           <div id="replybox" class="result" hidden>
-            <label for="reply">Editable response</label>
+            <label for="reply" data-zh="可编辑的回复">Editable response</label>
             <textarea id="reply" spellcheck="false"></textarea>
           </div>
           <pre id="diff" class="result" tabindex="0" aria-label="Patch preview" hidden></pre>
+          <div id="preflight" hidden>
+            <button id="check" class="link">Check against checkout</button>
+            <span id="outcome" role="status"></span>
+          </div>
           <aside id="meta" aria-live="polite"></aside>
           <div class="outputs">
-            <button class="secondary" id="download" disabled>Save patch</button>
+            <button class="secondary" id="download" data-zh="保存补丁" disabled>Save patch</button>
             <button id="copy" disabled>Copy reply for Gemini</button>
-            <button id="draft" hidden>Insert draft</button>
+            <button id="draft" hidden data-zh="填入草稿">Insert draft</button>
           </div>
           <p id="draftnotice" class="fine" role="status" hidden></p>
         </section>
       </div>
       <p role="alert" id="error"></p>
-      <footer>Runs use committed files only. This relay holds the last four runs in memory. Save edits before starting over.</footer>
+      <footer data-zh="仅使用已提交的文件。本机服务在内存中保留最近四次任务。请在新任务开始前保存自己的编辑。">Runs use committed files only. This relay holds the last four runs in memory. Save edits before starting over.</footer>
     </div>
   </main>
 </body>

@@ -10,10 +10,11 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from runner import DEMO_BRIEF, RunError, execute, git_head, installed_codex
+from runner import DEMO_BRIEF, RunError, check_patch, execute, git_head, installed_codex
 
 PORT = 47291
 RETAINED_RUNS = 4
+MAX_BODY = 100_000
 FILES = {
     "/": ("index.html", "text/html"),
     "/desk.css": ("desk.css", "text/css"),
@@ -29,6 +30,7 @@ class Desk:
         self.allow_patch = allow_patch or source is None
         self.key = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
+        self.checking = threading.Lock()
         self.executor = executor
         self.state = {"status": "idle"}
         self.patch = b""
@@ -114,6 +116,7 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(10)
+        self.body_read = False
 
     def log_message(self, *args):
         pass  # Never record request bodies, tokens or brief content.
@@ -134,6 +137,16 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.end_headers()
         self.wfile.write(data)
+        # A POST can arrive in two packets. Closing with the body still in
+        # transit can reset the connection on Windows and hide the error.
+        if self.command == "POST" and not self.body_read:
+            try:
+                self.connection.settimeout(0.25)
+                size = int(self.headers.get("Content-Length", "0"))
+                if 0 < size <= MAX_BODY:
+                    self.rfile.read(size)
+            except (ValueError, OSError):
+                pass
 
     def handle_route(self):
         host = f"127.0.0.1:{self.server.server_port}"
@@ -158,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, desk.info())
             if self.path == "/latest":
                 return self.send(200, desk.result()[0])
-            match = re.fullmatch(r"/(result|patch)/([0-9a-f]{32})", self.path)
+            match = re.fullmatch(r"/(result|patch|check)/([0-9a-f]{32})", self.path)
             if match:
                 kind, job = match.groups()
                 state, patch = desk.result(job)
@@ -166,14 +179,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, state)
                 if patch and kind == "patch":
                     return self.send(200, patch, "text/plain")
+                if patch and kind == "check":
+                    if not desk.checking.acquire(blocking=False):
+                        return self.send(
+                            409, {"error": "A patch check is in progress."}
+                        )
+                    try:
+                        outcome = check_patch(desk.source, state["base"], patch)
+                    finally:
+                        desk.checking.release()
+                    return self.send(200, {"id": job, "check": outcome})
         if self.command == "POST" and self.path == "/run":
             if self.headers.get_content_type() != "application/json":
                 return self.send(415, {"error": "JSON required."})
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 100_000:
+                if not 0 < size <= MAX_BODY:
                     return self.send(413, {"error": "Invalid request size."})
-                data = json.loads(self.rfile.read(size).decode("utf-8"))
+                body = self.rfile.read(size)
+                self.body_read = True
+                if len(body) != size:
+                    return self.send(400, {"error": "Incomplete request."})
+                data = json.loads(body.decode("utf-8"))
             except (ValueError, RecursionError):
                 return self.send(400, {"error": "Invalid JSON."})
             return self.send(*desk.start(data))

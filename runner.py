@@ -21,7 +21,7 @@ class RunError(Exception):
     pass
 
 
-def git(folder, *args, stdout=subprocess.PIPE):
+def git(folder, *args, stdout=subprocess.PIPE, data=None):
     # Inherited repository overrides could redirect an operation to the user's index.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env.update(
@@ -42,7 +42,8 @@ def git(folder, *args, stdout=subprocess.PIPE):
             *args,
         ],
         cwd=folder,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if data is None else None,
+        input=data,
         env=env,
         stdout=stdout,
         stderr=subprocess.PIPE,
@@ -56,6 +57,34 @@ def git(folder, *args, stdout=subprocess.PIPE):
 
 def git_head(folder):
     return git(folder, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+
+
+def check_patch(source, base, patch):
+    """Read the worktree on request. Never pass paths or Git diagnostics to the desk."""
+    if source is None:
+        with tempfile.TemporaryDirectory(prefix="briefpatch-check-") as root:
+            sample = Path(root) / "sample"
+            prepare_demo(sample)
+            return check_patch(sample, git_head(sample), patch)
+    if git_head(source) != base:
+        return "moved"
+    dirty = git(
+        source,
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=normal",
+        "--ignore-submodules=all",
+    )
+    try:
+        git(source, "--no-optional-locks", "apply", "--check", "-", data=patch)
+    except RunError:
+        # An overlapping edit, file collision, or any other Git rejection.
+        result = "rejected"
+    else:
+        result = "dirty" if dirty else "clean"
+    return result if git_head(source) == base else "moved"
 
 
 def codex_command(executable, mode, output):

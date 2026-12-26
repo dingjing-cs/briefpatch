@@ -15,6 +15,7 @@ from runner import (
     FIX,
     SAMPLE,
     RunError,
+    check_patch,
     codex_command,
     execute,
     git,
@@ -99,6 +100,35 @@ class Snapshots(unittest.TestCase):
         )
         with self.assertRaisesRegex(RunError, "HEAD moved"):
             self.run_task("review")
+        self.assertEqual(check_patch(self.source, self.rev, b"unused"), "moved")
+
+    def test_check_is_read_only_for_clean_dirty_staged_and_conflicting_trees(self):
+        patch = self.run_task("patch", "patch")["patch"]
+
+        def state(source):
+            index = source / ".git/index"
+            return (
+                index.read_bytes(),
+                index.stat().st_mtime_ns,
+                {p.name: p.read_bytes() for p in source.iterdir() if p.is_file()},
+                git_head(source),
+            )
+
+        def check(source, expected):
+            before = state(source)
+            self.assertEqual(check_patch(source, self.rev, patch), expected)
+            self.assertEqual(before, state(source))
+
+        check(self.source, "rejected")
+        (self.source / "greet.py").write_bytes(SAMPLE.encode())
+        check(self.source, "dirty")
+        git(self.source, "add", "uncommitted")
+        check(self.source, "dirty")
+        fresh = self.root / "fresh"
+        snapshot(fresh, self.source, self.rev)
+        check(fresh, "clean")
+        (fresh / "a file.txt").write_bytes(b"do not overwrite")
+        check(fresh, "rejected")
 
     def test_fail_closed(self):
         for text, reason in [
@@ -189,6 +219,19 @@ class HTTP(unittest.TestCase):
         self.desk.allow_patch = False
         self.assertEqual(self.request("/run", self.valid)[0], 403)
 
+    def test_rejection_does_not_wait_for_brief(self):
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_port, timeout=2
+        )
+        self.addCleanup(connection.close)
+        connection.putrequest("POST", "/run")
+        connection.putheader("Content-Length", "100")
+        connection.endheaders()
+        response = connection.getresponse()
+        self.assertEqual(response.status, 401)
+        self.assertIn(b"pairing key", response.read())
+        self.assertEqual(self.desk.state["status"], "idle")
+
     def test_one_job(self):
         stop = threading.Event()
 
@@ -238,9 +281,23 @@ class HTTP(unittest.TestCase):
             self.assertEqual(state["reply"], f"EDIT-{i}")
             self.assertEqual(self.request("/patch/" + job), (200, f"edit-{i}".encode()))
             self.assertNotIn("brief", state)
-        for prefix in ("/result/", "/patch/"):
+        for prefix in ("/result/", "/patch/", "/check/"):
             self.assertEqual(self.request(prefix + jobs[0])[0], 404)
             self.assertEqual(self.request(prefix + jobs[1], Authorization="")[0], 401)
+
+    def test_patch_check_returns_only_a_summary_for_the_requested_job(self):
+        job = "c" * 32
+        self.desk.state = {"id": job, "base": "demo", "status": "done"}
+        self.desk.patch = execute(None, "demo", "patch", DEMO_BRIEF)["patch"]
+        route = "/check/" + job
+        with self.desk.checking:
+            self.assertEqual(self.request(route)[0], 409)
+        status, content = self.request(route)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(content), {"id": job, "check": "clean"})
+        self.assertEqual(self.request(route, {"patch": "ignore"})[0], 404)
+        self.desk.patch = b""
+        self.assertEqual(self.request(route)[0], 404)
 
 
 if __name__ == "__main__":

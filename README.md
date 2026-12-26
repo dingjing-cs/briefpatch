@@ -24,7 +24,7 @@ Open [the local desk](http://127.0.0.1:47291/), paste the pairing key from your 
 +    return "Hello, " + (name.strip() or "Guest")
 ```
 
-Try **Review only** to see an answer without edits. Stop the relay with Ctrl+C before switching to a real project.
+Choose **Check against sample** to test the patch in a second fresh copy. Try **Review only** to see an answer without edits. Switch languages in the header at any time. The desk leaves task text, replies and diffs in their original language. Stop the relay with Ctrl+C before switching to a real project.
 
 ## Work on a project
 
@@ -39,7 +39,8 @@ Omit `--allow-patch` to enforce review-only runs. If your system uses `python3`,
 1. In Gemini, ask for a plan and acceptance criteria. Paste the relevant part into the desk, or use the optional extension below.
 2. Verify the repository and revision displayed at the top. Remove anything you do not want sent to Codex. Choose **Review only** or **Generate a patch**, then **Send to Codex**.
 3. Inspect **Codex reply** and **Changes**. Edit the reply, then copy it to your chat. The extension can also insert an unsent draft in the original Gemini tab. Neither path posts a message.
-4. Save the patch if you want it. Inspect the full file, especially binary changes. From a clean checkout at the displayed revision, check it before applying.
+4. Under **Changes**, select **Check against checkout** to compare the patch with your current working tree. The relay reports a moved HEAD, a Git rejection, a successful check with local changes, or a clean check. It never applies the patch.
+5. Save the patch if you want it. Inspect the full file, especially binary changes. From a clean checkout at the displayed revision, check it again before applying.
 
 ```sh
 git apply --stat /path/to/briefpatch.patch
@@ -48,6 +49,8 @@ git apply /path/to/briefpatch.patch
 ```
 
 The demo patch applies only to its sample. For a second real run, commit any changes you want the next snapshot to include, then reconnect. Each run starts fresh.
+
+The optional check runs [git status with optional locks disabled](https://git-scm.com/docs/git-status#_background_refresh) and [git apply --check](https://git-scm.com/docs/git-apply) on the relay machine. Local changes include unrelated staged, unstaged or visible untracked files. Ignored files and submodule status are excluded from that indicator. The relay disables global Git configuration, hooks and automatic line-ending conversion for its commands. Settings in your terminal may differ. The result reflects a single check and can become stale. It tells you nothing about whether the code works.
 
 ## Optional Chrome extension
 
@@ -72,6 +75,7 @@ Each paired tab can read results on that relay. A new Gemini selection does not 
 - The Python server binds to IPv4 loopback. Its static files are public locally. API requests need the random pairing key as a bearer token. Do not port-forward this service or share the key. Restart to rotate it. Disconnect clears the key in the current page and extension session, but cannot revoke other open tabs.
 - The desk fetches `GET /info`, then posts a JSON object containing only `brief`, `mode` and `base` to `POST /run`. One job runs at a time. The desk polls `GET /result/{id}` and retrieves raw patch bytes from `GET /patch/{id}`. `GET /latest` retrieves the latest run on request. Keep the relay and extension on the same version.
 - The relay holds the four most recent runs in memory, including any active run. Starting a fifth evicts the oldest. Each desk saves a recovery ID in tab session storage when available. Disconnect clears that tab's reference. Closing a tab does not cancel a task. Stop the relay to clear its in-memory results. Save patches and local edits separately.
+- On request, `GET /check/{id}` checks the retained patch for that run. It only accepts the run ID and returns that ID plus a short status. File contents, paths and Git diagnostics from the working tree stay off the page. A check does not start Codex.
 - [Codex exec](https://developers.openai.com/codex/noninteractive/) receives the brief via standard input and writes its last message to a temporary file. Review requests the read-only sandbox. Patch mode requests workspace-write. The relay does not load user config or enable full access. It removes the clone's remote and never applies a patch to your original checkout.
 - **Use trusted inputs.** A clone is a working copy, not a virtual machine. Codex can process committed content, including repository instructions, and send context to its provider. Never use a repository containing secrets. The CLI sandbox, filesystem permissions and host environment still matter. Keep the relay on a single-user machine.
 - The snapshot omits uncommitted changes, submodule contents, initialized LFS assets and build dependencies. Git ignores new ignored files. The CLI timeout is 15 minutes. Results are held in memory with limits of 16,000 brief characters, 128 KB of response and 4 MB of patch. The browser previews at most 80,000 characters and 1,600 lines.

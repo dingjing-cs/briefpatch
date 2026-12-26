@@ -21,6 +21,7 @@ function element() {
     value: "",
     textContent: "",
     disabled: false,
+    dataset: {},
     setAttribute() {},
     focus() {},
     append() {},
@@ -48,7 +49,10 @@ async function open(routes, { selection = true, saved = "" } = {}) {
   };
   const ctx = {
     AbortSignal,
+    navigator: { language: "en-US" },
     document: {
+      documentElement: {},
+      querySelectorAll: () => Object.values(el).filter((x) => x.dataset.zh !== undefined),
       getElementById: (k) => el[k],
       createDocumentFragment: element,
       createElement: element,
@@ -83,7 +87,7 @@ async function open(routes, { selection = true, saved = "" } = {}) {
     confirm: () => true,
     returnDraft: async (source, text) => {
       insertions.push({ source, text });
-      return "Inserted";
+      return ["Inserted", "已填入"];
     },
     fetch: async (url, opts) => {
       const route = new URL(url).pathname;
@@ -121,6 +125,8 @@ test("A Gemini selection is isolated from another window's latest result", async
   el.reply.value = "Edited reply";
   await el.draft.onclick();
   assert.deepEqual(insertions, [{ source: { href: topic, tabId: 7 }, text: "Edited reply" }]);
+  el.language.onclick();
+  assert.equal(el.draftnotice.textContent, "已填入");
 });
 
 test("A dropped poll can be resumed without submitting another task or sharing a result", async () => {
@@ -194,4 +200,81 @@ test("Disconnect during the run ignores the late reply and clears recovery state
   assert.equal(el.reply.value, "");
   assert.equal(el.draft.hidden, true);
   assert.equal(stored.size, 0);
+});
+
+test("Patch checks are on demand, scoped to the run and never modify the reply", async () => {
+  const route = "/check/" + id;
+  const routes = { "/run": result, ["/patch/" + id]: "patch!" };
+  const { el, calls } = await open(routes);
+  await el.run.onclick();
+  assert.equal(el.preflight.hidden, true);
+  el.difftab.onclick();
+  assert.equal(el.preflight.hidden, false);
+  assert.equal(calls.includes(route), false);
+  for (const [check, expected] of [
+    ["clean", /passed/],
+    ["moved", /HEAD changed/],
+    ["dirty", /local changes/],
+    ["rejected", /could not verify/],
+    ["unknown", /Unexpected/],
+  ]) {
+    routes[route] = { id, check };
+    await el.check.onclick();
+    assert.match(el.outcome.textContent, expected);
+    assert.equal(el.reply.value, result.reply);
+    assert.equal(el.download.disabled, false);
+  }
+  routes[route] = { id: other, check: "clean" };
+  await el.check.onclick();
+  assert.match(el.outcome.textContent, /Unexpected/);
+  assert.equal(calls.filter((x) => x === "/run").length, 1);
+});
+
+test("A delayed check cannot label the next patch", async () => {
+  let release;
+  const routes = {
+    "/run": result,
+    ["/patch/" + id]: "patch!",
+    ["/check/" + id]: () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  };
+  const { el } = await open(routes);
+  await el.run.onclick();
+  el.difftab.onclick();
+  const waiting = el.check.onclick();
+  assert.equal(el.check.disabled, true);
+  routes["/run"] = { ...result, id: other, reply: "Second run" };
+  routes["/patch/" + other] = "other!";
+  await el.run.onclick();
+  release({ id, check: "clean" });
+  await waiting;
+  el.difftab.onclick();
+  assert.equal(el.reply.value, "Second run");
+  assert.doesNotMatch(el.outcome.textContent, /passed/);
+  assert.equal(el.check.disabled, false);
+});
+
+test("Language switching preserves edited content and patch verification", async () => {
+  const { el, ctx } = await open({
+    "/run": result,
+    ["/patch/" + id]: "patch!",
+    ["/check/" + id]: { id, check: "dirty" },
+  });
+  el.language.onclick();
+  assert.equal(ctx.document.documentElement.lang, "zh-CN");
+  assert.equal(el.run.textContent, "发送给 Codex");
+  assert.equal(el.brief.value, sample);
+  await el.run.onclick();
+  el.reply.value = "本人编辑过的 reply";
+  el.difftab.onclick();
+  await el.check.onclick();
+  assert.match(el.outcome.textContent, /本地改动/);
+  el.language.onclick();
+  assert.equal(el.status.textContent, "Complete");
+  assert.match(el.outcome.textContent, /local changes/);
+  assert.equal(el.reply.value, "本人编辑过的 reply");
+  assert.equal(el.download.disabled, false);
+  assert.equal(el.diff.hidden, false);
 });

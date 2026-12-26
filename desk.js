@@ -5,6 +5,8 @@ const origin = extension ? "http://127.0.0.1:47291" : location.origin;
 let token = "";
 let info = null;
 let patch = null;
+let patchId = null;
+let checking = false;
 let running = false;
 let generation = 0;
 let pendingSelection = "";
@@ -12,6 +14,36 @@ let selectionSource = null;
 let returnTarget = null;
 let inserting = false;
 let recoveryId = null;
+let chinese = navigator.language.toLowerCase().startsWith("zh");
+const t = (en, zh) => (chinese ? zh : en);
+
+// Only UI labels are translated. Leave the brief, reply and patch untouched.
+function label(id, en, zh) {
+  const el = $(id);
+  el.dataset.en = en;
+  el.dataset.zh = zh;
+  el.textContent = t(en, zh);
+}
+
+function localize() {
+  document.documentElement.lang = t("en", "zh-CN");
+  $("language").textContent = t("中文", "English");
+  for (const el of document.querySelectorAll("[data-zh]")) {
+    el.dataset.en ??= el.textContent;
+    el.textContent = t(el.dataset.en, el.dataset.zh);
+  }
+  if (!info) $("repo").textContent = t("Local desk", "本机工作台");
+  $("brief").placeholder = t(
+    "What should Codex do in this snapshot?",
+    "希望 Codex 在这个临时副本中做什么？",
+  );
+  $("diff").setAttribute("aria-label", t("Patch preview", "补丁预览"));
+  update();
+}
+$("language").onclick = () => {
+  chinese = !chinese;
+  localize();
+};
 
 function rememberJob(id) {
   // Only keep a reference in this tab. Never persist the brief or reply.
@@ -48,10 +80,30 @@ async function ask(path, body, raw = false) {
   try {
     res = await fetch(origin + path, opts);
   } catch {
-    throw new Error("Cannot reach the local relay. Check the terminal and reconnect.");
+    throw new Error(
+      t(
+        "Cannot reach the local relay. Check the terminal and reconnect.",
+        "无法连接本机服务。请检查终端并重新连接。",
+      ),
+    );
   }
   if (!res.ok) {
-    const err = new Error((await res.json()).error || "Relay request failed.");
+    const message = (await res.json()).error;
+    const errors = {
+      "Use the pairing key printed by this relay.": "请使用当前终端显示的配对密钥。",
+      "The revision changed. Refresh and check the new revision.":
+        "提交版本已改变。请先保存任务文本，再重新连接核对版本。",
+      "Result unavailable. The relay keeps the four most recent runs.":
+        "结果已不可用。服务只保留最近四次任务。",
+      "A run is already in progress.": "已有任务正在运行，请稍后再试。",
+      "A patch check is in progress.": "正在检查其他补丁，请稍后再试。",
+      "Check the local repository and relay.": "请检查本机仓库与服务。",
+    };
+    const err = new Error(
+      chinese && Object.hasOwn(errors, message)
+        ? errors[message]
+        : message || t("Relay request failed.", "本机请求失败。"),
+    );
     err.status = res.status;
     throw err;
   }
@@ -69,14 +121,21 @@ function update() {
   $("reply").readOnly = running || inserting;
   $("recover").hidden = running || !(recoveryId || (info?.hasResult && !selectionSource));
   $("recover").textContent = recoveryId
-    ? "Recover this tab’s run · " + recoveryId.slice(0, 8)
-    : "Load latest run from this relay";
+    ? t("Recover this tab’s run · ", "恢复当前标签页的任务 · ") + recoveryId.slice(0, 8)
+    : t("Load latest run from this relay", "查看本机服务的最新任务");
   $("copy").disabled = running || !$("reply").value.trim();
-  $("copy").textContent = returnTarget ? "Copy reply" : "Copy reply for Gemini";
+  $("copy").textContent = returnTarget
+    ? t("Copy reply", "复制回复")
+    : t("Copy reply for Gemini", "复制回复给 Gemini");
   $("draft").disabled = $("copy").disabled || inserting;
   $("draft").hidden = $("draftnotice").hidden = !returnTarget || $("replybox").hidden;
   $("download").disabled = $("difftab").disabled = !patch;
-  $("run").textContent = running ? "Working…" : info?.demo ? "Run example" : "Send to Codex";
+  $("check").disabled = !patchId || running || checking;
+  $("run").textContent = running
+    ? t("Working…", "处理中…")
+    : info?.demo
+      ? t("Run example", "运行示例")
+      : t("Send to Codex", "发送给 Codex");
 }
 
 function showDiff(on) {
@@ -85,15 +144,19 @@ function showDiff(on) {
   $("empty").hidden = on || !!$("reply").value;
   $("replybox").hidden = on || !$("reply").value;
   $("diff").hidden = !on;
+  $("preflight").hidden = !on || !patchId;
   $("draft").hidden = $("draftnotice").hidden = !returnTarget || $("replybox").hidden;
 }
 
 function clearResult() {
   returnTarget = null;
-  $("draftnotice").textContent = "";
+  label("draftnotice", "", "");
   patch = null;
+  patchId = null;
+  checking = false;
+  label("outcome", "", "");
   $("reply").value = "";
-  $("meta").textContent = "";
+  label("meta", "", "");
   $("diff").replaceChildren();
   $("error").textContent = "";
   showDiff(false);
@@ -116,7 +179,7 @@ function preview(text) {
 async function watch(state, epoch) {
   const id = state.id;
   while (state.status === "running") {
-    $("status").textContent = "Running";
+    label("status", "Running", "运行中");
     running = true;
     update();
     await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -131,23 +194,46 @@ async function watch(state, epoch) {
     throw new Error(state.error);
   }
   if (state.status === "done") {
-    let summary = "Run " + id.slice(0, 8) + " · " + state.mode + " · " + state.base.slice(0, 10);
+    const suffix = id.slice(0, 8) + " · " + state.mode + " · " + state.base.slice(0, 10);
+    let summary = "Run " + suffix,
+      zh = "任务 " + suffix;
     if (state.patchBytes) {
       const data = await ask("/patch/" + id, null, true);
       const text = await data.text();
       if (epoch !== generation) return;
       patch = data;
+      patchId = id;
+      if (info.demo) label("check", "Check against sample", "检查示例补丁");
+      else label("check", "Check against checkout", "在原仓库检查补丁");
+      const moved = !info.demo && info.base !== state.base;
+      $("outcome").className = moved ? "warn" : "";
+      if (moved)
+        label(
+          "outcome",
+          "This result is for a different commit. Check the current HEAD.",
+          "结果对应另一提交。请核对当前 HEAD。",
+        );
+      else
+        label(
+          "outcome",
+          "Run a local Git check without applying anything.",
+          "只在本机检查，不应用补丁。",
+        );
       preview(text);
       summary += " · " + patch.size.toLocaleString() + " bytes";
-      if (text.length > 80000 || text.split("\n").length > 1600) summary += " · preview shortened";
+      zh += " · " + patch.size.toLocaleString() + " 字节";
+      if (text.length > 80000 || text.split("\n").length > 1600) {
+        summary += " · preview shortened";
+        zh += " · 预览已截断";
+      }
     }
     $("reply").value = state.reply;
-    $("meta").textContent = summary;
+    label("meta", summary, zh);
     recoveryId = null;
-    $("status").textContent = "Complete";
+    label("status", "Complete", "已完成");
     showDiff(false);
   } else {
-    $("status").textContent = "Ready";
+    label("status", "Ready", "就绪");
   }
 }
 
@@ -167,8 +253,11 @@ async function withRun(action, source = null, expectedId = null) {
     await watch(result, epoch);
     if (epoch === generation && source && $("reply").value && result.id) {
       returnTarget = source;
-      $("draftnotice").textContent =
-        "Insert draft shares the editable reply with the original Gemini chat. Review it here first. You still press Send in Gemini.";
+      label(
+        "draftnotice",
+        "Insert draft shares the editable reply with the original Gemini chat. Review it here first. You still press Send in Gemini.",
+        "填入草稿会将当前回复交给原 Gemini 网页。请先检查内容，最后仍需在 Gemini 手动发送。",
+      );
     }
   } catch (err) {
     if (epoch !== generation) return;
@@ -176,7 +265,7 @@ async function withRun(action, source = null, expectedId = null) {
       recoveryId = null;
       rememberJob(null);
     }
-    $("status").textContent = "Check relay";
+    label("status", "Check relay", "请检查本机服务");
     $("error").textContent = err.message;
     showDiff(false);
   } finally {
@@ -206,17 +295,34 @@ async function pair(key) {
     $("patchmode").disabled = !info.allowPatch;
     $("mode").value = info.demo ? "patch" : "review";
     $("reset").hidden = info.demo;
-    $("privacy").textContent = info.demo
-      ? "Only the built-in sample runs. Switch modes to compare outcomes."
-      : "Codex can read committed files and receives this text. Only use a trusted repository.";
-    $("hint").textContent = info.demo
-      ? "A short sample plan for a two-line Python function."
-      : "Edit your selection or paste a plan before sending.";
+    if (info.demo) {
+      label(
+        "privacy",
+        "Only the built-in sample runs. Switch modes to compare outcomes.",
+        "仅运行内置示例。切换运行方式可以对比结果。",
+      );
+      label(
+        "hint",
+        "A short sample plan for a two-line Python function.",
+        "这个示例让一段 Python 函数处理空白姓名。",
+      );
+    } else {
+      label(
+        "privacy",
+        "Codex can read committed files and receives this text. Only use a trusted repository.",
+        "Codex 会收到这段文字，也可以读取已提交的文件。请只选择可信仓库。",
+      );
+      label(
+        "hint",
+        "Edit your selection or paste a plan before sending.",
+        "发送前可编辑从 Gemini 带来的选区，也可直接粘贴方案。",
+      );
+    }
     recoveryId = !fromSelection && info.hasResult ? savedJob() : null;
     if (!recoveryId) rememberJob(null);
     if (fromSelection) info.hasResult = false;
     clearResult();
-    $("status").textContent = "Ready";
+    label("status", "Ready", "就绪");
   } catch (err) {
     token = "";
     $("pairerror").textContent = err.message;
@@ -238,7 +344,7 @@ $("disconnect").onclick = async () => {
   selectionSource = null;
   recoveryId = null;
   rememberJob(null);
-  $("repo").textContent = "Local desk";
+  $("repo").textContent = t("Local desk", "本机工作台");
   $("brief").value = "";
   clearResult();
   $("desk").hidden = $("disconnect").hidden = true;
@@ -264,7 +370,10 @@ $("run").onclick = () => {
   if (
     ($("reply").value || patch || recoveryId) &&
     !confirm(
-      "Start a new run? Save the current patch or edits first. This will replace the result in this tab.",
+      t(
+        "Start a new run? Save the current patch or edits first. This will replace the result in this tab.",
+        "开始新任务会覆盖当前结果。请先保存补丁和编辑过的回复。继续吗？",
+      ),
     )
   )
     return;
@@ -277,14 +386,19 @@ $("draft").onclick = async () => {
   const reply = $("reply").value;
   if (
     !reply.trim() ||
-    !confirm("Share the visible reply with the original Gemini tab as an unsent draft?")
+    !confirm(
+      t(
+        "Share the visible reply with the original Gemini tab as an unsent draft?",
+        "将当前显示的回复作为未发送的草稿填入原 Gemini 标签页？",
+      ),
+    )
   )
     return;
   inserting = true;
   update();
   try {
     const message = await returnDraft(target, reply);
-    if (returnTarget === target) $("draftnotice").textContent = message;
+    if (returnTarget === target) label("draftnotice", ...message);
   } finally {
     inserting = false;
     update();
@@ -292,15 +406,61 @@ $("draft").onclick = async () => {
 };
 $("difftab").onclick = () => showDiff(true);
 $("replytab").onclick = () => showDiff(false);
+$("check").onclick = async () => {
+  if (!patchId || checking || running) return;
+  const id = patchId,
+    current = patch;
+  checking = true;
+  update();
+  $("outcome").className = "";
+  label("outcome", "Checking…", "正在检查…");
+  try {
+    const result = await ask("/check/" + id);
+    if (patch !== current) return;
+    const messages = {
+      clean: [
+        "Git check passed. Review before applying. No files changed.",
+        "Git 检查通过，未改动文件。应用前请审查补丁。",
+      ],
+      dirty: [
+        "Git check passed with local changes present. Review those changes first.",
+        "Git 检查通过，但有本地改动。请先核对这些改动。",
+      ],
+      moved: [
+        "HEAD changed. Return to the base commit in a clean checkout or run again.",
+        "HEAD 已变化。请使用对应提交的干净副本，或基于新版本重跑。",
+      ],
+      rejected: [
+        "Git could not verify this patch. Inspect the checkout for conflicts.",
+        "Git 检查未通过。请检查原仓库是否有冲突。",
+      ],
+    };
+    if (result.id !== id || !Object.hasOwn(messages, result.check))
+      throw new Error("Unexpected check result. Verify manually.");
+    $("outcome").className = result.check === "clean" ? "" : "warn";
+    label("outcome", ...messages[result.check]);
+  } catch (error) {
+    if (patch !== current) return;
+    $("outcome").className = "warn";
+    label("outcome", error.message, error.message);
+  } finally {
+    if (patch === current) {
+      checking = false;
+      update();
+    }
+  }
+};
 $("copy").onclick = async () => {
   try {
     await navigator.clipboard.writeText($("reply").value);
-    $("copy").textContent = "Copied";
+    $("copy").textContent = t("Copied", "已复制");
   } catch {
     showDiff(false);
     $("reply").select();
-    $("error").textContent =
-      "The browser blocked clipboard access. Copy the selected text manually.";
+    $("error").textContent = t(
+      "The browser blocked clipboard access. Copy the selected text manually.",
+      "浏览器阻止了剪贴板操作。请手动复制选中的文字。",
+    );
   }
 };
 $("download").onclick = () => {
@@ -325,4 +485,5 @@ async function restore() {
   const { relayKey } = await chrome.storage.session.get("relayKey");
   if (relayKey) await pair(relayKey);
 }
+localize();
 restore();

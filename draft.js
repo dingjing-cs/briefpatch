@@ -82,13 +82,15 @@ function insertGeminiDraft(expectedUrl, text) {
 }
 
 async function returnDraft(source, text) {
-  const fallback = "Use Copy reply and paste it manually.";
   const notes = {
-    moved: "The original Gemini thread changed.",
-    changed: "The page changed while the editor was opening.",
-    unavailable: "Could not identify a single empty Gemini editor.",
-    occupied: "The Gemini editor already contains a draft.",
-    empty: "The reply is empty.",
+    moved: ["The original Gemini thread changed.", "原 Gemini 对话已变化。"],
+    changed: ["The page changed while the editor was opening.", "定位输入框时页面发生了变化。"],
+    unavailable: [
+      "Could not identify a single empty Gemini editor.",
+      "无法确定唯一的 Gemini 空白输入框。",
+    ],
+    occupied: ["The Gemini editor already contains a draft.", "Gemini 输入框已有草稿。"],
+    empty: ["The reply is empty.", "回复为空。"],
   };
   let result;
   try {
@@ -99,17 +101,31 @@ async function returnDraft(source, text) {
     });
     result = values[0]?.result;
   } catch {
-    return "Cannot access the original tab. Check it before copying the reply.";
+    return [
+      "Cannot access the original tab. Check it before copying the reply.",
+      "无法访问原标签页。请先检查原对话，再手动复制回复。",
+    ];
   }
   if (result !== "inserted") {
-    return notes[result]
-      ? notes[result] + " " + fallback
-      : "Check the Gemini editor before trying again. The insertion could not be verified.";
+    if (Object.hasOwn(notes, result)) {
+      const [en, zh] = notes[result];
+      return [en + " Use Copy reply and paste it manually.", zh + "请复制回复并手动粘贴。"];
+    }
+    return [
+      "Check the Gemini editor before trying again. The insertion could not be verified.",
+      "无法确认填入结果，重试前请先查看 Gemini 输入框。",
+    ];
   }
   try {
     await chrome.tabs.update(source.tabId, { active: true });
   } catch {
-    return "The draft was inserted. Switch to the original Gemini tab to review it.";
+    return [
+      "The draft was inserted. Switch to the original Gemini tab to review it.",
+      "草稿已填入，请切回原 Gemini 标签页核对。",
+    ];
   }
-  return "Draft inserted. Review it in Gemini before sending.";
+  return [
+    "Draft inserted. Review it in Gemini before sending.",
+    "草稿已填入，请在 Gemini 中核对后手动发送。",
+  ];
 }
