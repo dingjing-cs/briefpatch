@@ -26,7 +26,7 @@ h2 {font-size:24px}
 .pairrow {margin-top:8px}
 .pairrow input {flex:1}
 .fine,#privacy,footer,aside,#hint,#replybox label {font-size:14px;color:var(--quiet)}
-#pairerror,#error {color:#af2c24;overflow-wrap:anywhere}
+#pairerror,#error,#limit {color:#af2c24;overflow-wrap:anywhere}
 #notice {background:#fff1c4;border-left:6px solid var(--yellow);padding:10px 16px;margin-bottom:16px;font-size:15px}
 .bench {display:grid;grid-template-columns:39% 61%;background:white;border:1px solid var(--line);border-radius:14px;min-height:clamp(545px,70vh,810px)}
 section {display:flex;flex-direction:column;min-width:0;padding:clamp(16px,2.1vw,32px)}

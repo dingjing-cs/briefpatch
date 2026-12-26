@@ -8,11 +8,36 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
+// An opt-in is valid for one empty follow-up. A closed or busy desk must
+// never swallow the selection. The normal destination is always a new tab.
+async function deliverFollowUp(entry) {
+  try {
+    const { waiting } = await chrome.storage.session.get("waiting");
+    if (!waiting || waiting.until <= Date.now() || waiting.from !== entry.source.tabId)
+      return false;
+    const answer = await chrome.runtime.sendMessage({
+      type: "briefpatch-selection",
+      ticket: waiting.ticket,
+      ...entry,
+    });
+    if (answer?.ticket !== waiting.ticket || !Number.isInteger(answer.tabId)) return false;
+    // A focus failure after acknowledgement should not duplicate the selection.
+    try {
+      await chrome.tabs.update(answer.tabId, { active: true });
+    } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function openDesk(text, source = null) {
   const url = new URL(chrome.runtime.getURL("index.html"));
   if (text) {
+    const entry = text.length > 16000 ? { tooLong: true, source } : { text, source };
+    if (source && (await deliverFollowUp(entry))) return;
     const id = crypto.randomUUID();
-    await chrome.storage.session.set({ [id]: { text: text.slice(0, 16001), source } });
+    await chrome.storage.session.set({ [id]: entry });
     url.hash = id;
     try {
       await chrome.tabs.create({ url: url.href });

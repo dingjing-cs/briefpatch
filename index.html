@@ -39,8 +39,13 @@
             <strong id="basedon"></strong>
             <button id="detach" class="link" data-zh="移除补丁">Remove patch</button>
             <div data-zh="新副本将包含这份补丁。请填写本轮任务，最终只应用合并后的补丁。">The new snapshot will include this patch. Give the next instruction below. Apply only the combined result.</div>
+            <div id="pickup" hidden>
+              <button id="receive" class="link"></button>
+              <div id="listening" role="status" hidden data-zh="请在原 Gemini 标签页的同一对话中选中文字，右键选择 Review in BriefPatch。10 分钟内仅接收一次，填写文字也会取消等待。">Select text in the same Gemini tab and conversation, then choose Review in BriefPatch. Waiting for one selection for 10 minutes. Typing cancels.</div>
+            </div>
           </div>
-          <textarea id="brief" spellcheck="false" placeholder="What should Codex do in this snapshot?" maxlength="16000"></textarea>
+          <textarea id="brief" spellcheck="false" placeholder="What should Codex do in this snapshot?" aria-describedby="limit"></textarea>
+          <p id="limit" role="alert" hidden></p>
           <aside><span id="count"></span><button id="reset" class="link" data-zh="清空">Clear</button></aside>
           <div class="bottom">
             <label for="mode" data-zh="运行方式">Run mode</label>

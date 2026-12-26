@@ -66,6 +66,16 @@ Only a retained patch from this relay can be used. A missing run, moved commit o
 
 In Chrome 109+ open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Pick this repository folder, which contains [manifest.json](manifest.json). Select text on `https://gemini.google.com/`, right-click, and choose **Review in BriefPatch**. The extension opens the desk with that selection. The toolbar icon opens a blank desk.
 
+### Bring a second selection to an open patch
+
+1. In a desk opened from an existing Gemini conversation, review **Changes → Continue from this patch**. Leave the new brief empty and choose **Receive next Gemini selection**.
+2. In the original Gemini tab and conversation, select the next instruction. Choose **Review in BriefPatch** again. The waiting desk fills the brief once and keeps the prior patch and editable reply on screen. Check the short patch ID and selected text.
+3. Edit the brief as needed. **Send follow-up to Codex** still requires your confirmation.
+
+Only the most recent waiting desk can receive a selection. It checks both the tab ID and full conversation URL. Typing, detaching, disconnecting or waiting ten minutes cancels the request. A selection with no matching receiver opens an independent desk. You can always paste instead.
+
+The extension uses [internal messages](https://developer.chrome.com/docs/extensions/develop/concepts/messaging) and a temporary session entry containing a random request ID, a tab number and an expiry time. No Gemini page is monitored. The menu rejects selections over 16,000 UTF-16 code units. A longer manual paste stays editable with sending disabled. Some editors or browser selection menus may change formatting, so inspect code blocks and line breaks before sending.
+
 ### Return a draft
 
 After a run started from a selection in an existing Gemini thread, edit the reply and click **Insert draft**. Confirm to share the visible text with that page. Gemini can read it as soon as it is inserted. Check the text, formatting and recipient in Gemini before you press Send. The extension does not attach the patch.
@@ -116,7 +126,7 @@ python -B -m unittest -v
 node --test test_selection.cjs test_desk.cjs
 ```
 
-The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension against a fake Chrome API and simulated editors. It also covers interrupted polling, mismatched IDs and late replies after disconnect. It cannot check the current Gemini layout.
+The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension against a fake Chrome API and simulated editors. It also covers two waiting desks, competing selections, expiry, interrupted polling, mismatched IDs and late replies after disconnect. It cannot check the current Gemini layout.
 
 For a live test, start with a tiny repository and ask for one documented change. Confirm that the original working tree is untouched and that the downloaded patch passes `git apply --check`.
 

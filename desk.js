@@ -13,9 +13,11 @@ let checking = false;
 let running = false;
 let generation = 0;
 let pendingSelection = "";
+let rejectedSelection = false;
 let selectionSource = null;
 let returnTarget = null;
 let inserting = false;
+let pickup = null;
 let recoveryId = null;
 let chinese = navigator.language.toLowerCase().startsWith("zh");
 const t = (en, zh) => (chinese ? zh : en);
@@ -117,6 +119,24 @@ async function ask(path, body, raw = false) {
 
 function update() {
   const length = $("brief").value.length;
+  const rejected = rejectedSelection && !length;
+  $("limit").hidden = !rejected && length <= 16000;
+  $("limit").textContent = rejected
+    ? t(
+        "Selection over 16,000 characters. Nothing imported. Select less or paste here.",
+        "选文超过 16,000 字符，未导入。请缩短选区，或在这里粘贴。",
+      )
+    : t(
+        "Shorten the brief to 16,000 characters before sending.",
+        "请将任务缩短至 16,000 字符以内再发送。",
+      );
+  const eligible = extension && selectionSource && parentId && !running && !inserting && !length;
+  if (pickup && !eligible) cancelPickup();
+  $("pickup").hidden = !eligible;
+  $("listening").hidden = !pickup?.ready;
+  $("receive").textContent = pickup
+    ? t("Cancel waiting", "取消等待")
+    : t("Receive next Gemini selection", "接收下一段选文");
   $("count").textContent = length.toLocaleString() + " / 16,000";
   $("run").disabled = running || inserting || !$("brief").value.trim() || length > 16000;
   $("mode").disabled = running || !!parentId;
@@ -337,9 +357,10 @@ async function pair(key) {
     $("repo").textContent = info.project + " @ " + info.base.slice(0, 10);
     $("notice").hidden = !info.demo;
     $("brief").value = info.demo ? info.example : pendingSelection;
-    const fromSelection = !!pendingSelection && !info.demo;
+    const fromSelection = (!!pendingSelection || rejectedSelection) && !info.demo;
     pendingSelection = "";
-    if (!fromSelection) selectionSource = null;
+    if (!fromSelection || rejectedSelection) selectionSource = null;
+    if (info.demo) rejectedSelection = false;
     $("patchmode").disabled = !info.allowPatch;
     $("mode").value = info.demo ? "patch" : "review";
     $("reset").hidden = info.demo;
@@ -389,6 +410,7 @@ $("disconnect").onclick = async () => {
   running = false;
   token = "";
   info = null;
+  rejectedSelection = false;
   selectionSource = null;
   recoveryId = null;
   rememberJob(null);
@@ -400,6 +422,7 @@ $("disconnect").onclick = async () => {
   if (extension) await chrome.storage.session.remove("relayKey");
 };
 $("reset").onclick = () => {
+  rejectedSelection = false;
   $("brief").value = "";
   selectionSource = null;
   returnTarget = null;
@@ -419,12 +442,99 @@ $("continue").onclick = () => {
 };
 $("detach").onclick = () => {
   if (running || !parentId) return;
+  rejectedSelection = false;
   parentId = null;
   if (info.demo) $("brief").value = info.example;
   else if (!$("brief").value) $("brief").value = lastSent;
   update();
 };
-$("brief").oninput = $("reply").oninput = update;
+$("brief").oninput = () => {
+  rejectedSelection = false;
+  update();
+};
+$("reply").oninput = update;
+
+function cancelPickup() {
+  if (pickup) clearTimeout(pickup.timer);
+  pickup = null;
+}
+
+$("receive").onclick = async () => {
+  if ($("pickup").hidden) return;
+  if (pickup) {
+    cancelPickup();
+    update();
+    return;
+  }
+  const slot = { ticket: crypto.randomUUID(), from: selectionSource.tabId };
+  pickup = slot;
+  update();
+  try {
+    const tab = await chrome.tabs.getCurrent();
+    if (pickup !== slot) return;
+    if (!Number.isInteger(tab?.id)) throw Error();
+    slot.tabId = tab.id;
+    slot.until = Date.now() + 600000;
+    const { ticket, from, until } = slot;
+    // Only the latest request can receive. No chat URL, text, or patch is
+    // needed in this slot. An abandoned ticket alone cannot accept anything.
+    await chrome.storage.session.set({ waiting: { ticket, from, until } });
+    if (pickup !== slot) return;
+    slot.ready = true;
+    slot.timer = setTimeout(() => {
+      if (pickup === slot) {
+        cancelPickup();
+        update();
+      }
+    }, 600000);
+  } catch {
+    if (pickup !== slot) return;
+    cancelPickup();
+    $("error").textContent = t(
+      "Could not wait for a selection. Paste the text here.",
+      "无法等待选文，请直接粘贴文字。",
+    );
+  }
+  update();
+};
+
+if (extension) {
+  chrome.storage.onChanged.addListener(({ waiting }, area) => {
+    if (
+      area === "session" &&
+      waiting &&
+      pickup?.ready &&
+      waiting.newValue?.ticket !== pickup.ticket
+    ) {
+      cancelPickup();
+      update();
+    }
+  });
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id || message?.type !== "briefpatch-selection") return;
+    if (!pickup?.ready || pickup.ticket !== message.ticket || Date.now() >= pickup.until) return;
+    if (
+      !selectionSource ||
+      selectionSource.tabId !== message.source?.tabId ||
+      selectionSource.href !== message.source.href ||
+      !parentId ||
+      running ||
+      inserting ||
+      $("brief").value ||
+      (!message.tooLong && (typeof message.text !== "string" || !message.text.trim()))
+    )
+      return;
+    const { ticket, tabId } = pickup;
+    rejectedSelection = !!message.tooLong || message.text.length > 16000;
+    if (!rejectedSelection) {
+      cancelPickup();
+      $("brief").value = message.text;
+    }
+    update();
+    respond({ ticket, tabId });
+    $("brief").focus();
+  });
+}
 $("recover").onclick = () => {
   if (running || !info || $("recover").hidden) return;
   const id = recoveryId;
@@ -553,6 +663,7 @@ async function restore() {
   const id = location.hash.slice(1);
   if (/^[0-9a-f-]{36}$/.test(id)) {
     const entry = (await chrome.storage.session.get(id))[id];
+    rejectedSelection = !!entry?.tooLong;
     pendingSelection = entry?.text || "";
     selectionSource = entry?.source || null;
     await chrome.storage.session.remove(id);

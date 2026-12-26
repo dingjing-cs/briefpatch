@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const crypto = require("node:crypto");
 
 const read = (name) => fs.readFileSync(path.join(__dirname, name), "utf8");
 const id = "8a".repeat(16);
@@ -33,7 +34,7 @@ function element() {
   };
 }
 
-async function open(routes, { selection = true, saved = "" } = {}) {
+async function open(routes, { selection = true, saved = "", wire, tabId = 31, entry } = {}) {
   const el = {};
   for (const match of read("index.html").matchAll(/<[^>]*\bid="([\w-]+)"[^>]*>/g)) {
     el[match[1]] = element();
@@ -45,9 +46,11 @@ async function open(routes, { selection = true, saved = "" } = {}) {
   const selectionId = "a".repeat(36);
   const data = {
     relayKey: "fixture",
-    [selectionId]: { text: sample, source: { href: topic, tabId: 7 } },
+    [selectionId]: entry ?? { text: sample, source: { href: topic, tabId: 7 } },
   };
+  if (wire) await wire.session.set(data);
   const ctx = {
+    crypto,
     AbortSignal,
     navigator: { language: "en-US" },
     document: {
@@ -64,8 +67,14 @@ async function open(routes, { selection = true, saved = "" } = {}) {
     },
     history: { replaceState() {} },
     chrome: {
+      runtime: {
+        id: "example",
+        onMessage: { addListener: (fn) => wire?.messages.push(fn) },
+      },
+      tabs: { getCurrent: async () => ({ id: tabId }) },
       storage: {
-        session: {
+        onChanged: { addListener: (fn) => wire?.changes.push(fn) },
+        session: wire?.session ?? {
           async get(k) {
             return { [k]: data[k] };
           },
@@ -83,7 +92,8 @@ async function open(routes, { selection = true, saved = "" } = {}) {
       setItem: (k, v) => stored.set(k, v),
       removeItem: (k) => stored.delete(k),
     },
-    setTimeout: (fn) => queueMicrotask(fn),
+    setTimeout: (fn, ms) => (ms === 600000 ? wire?.timers.push(fn) : queueMicrotask(fn)),
+    clearTimeout() {},
     confirm: () => true,
     returnDraft: async (source, text) => {
       insertions.push({ source, text });
@@ -386,6 +396,206 @@ test("A completed message does not imply a new patch was created", async () => {
   routes["/run"] = result;
   await el.run.onclick();
   assert.equal(el.patchnotice.hidden, true);
+});
+
+// Run the actual context-menu worker and desk against a shared mock of
+// Chrome's session storage and extension-only, first-response message bus.
+function wireDesks() {
+  const data = {},
+    messages = [],
+    changes = [],
+    timers = [],
+    opened = [],
+    focused = [];
+  const session = {
+    async get(key) {
+      return { [key]: data[key] };
+    },
+    async remove(key) {
+      delete data[key];
+    },
+    async set(entries) {
+      Object.assign(data, entries);
+      for (const [key, newValue] of Object.entries(entries))
+        changes.forEach((fn) => fn({ [key]: { newValue } }, "session"));
+    },
+  };
+  let click;
+  const chrome = {
+    action: { onClicked: { addListener() {} } },
+    contextMenus: {
+      onClicked: {
+        addListener(fn) {
+          click = fn;
+        },
+      },
+    },
+    runtime: {
+      onInstalled: { addListener() {} },
+      getURL: (name) => "chrome-extension://example/" + name,
+      async sendMessage(message) {
+        let answer;
+        for (const fn of messages)
+          fn(message, { id: "example" }, (value) => {
+            answer ??= value;
+          });
+        if (!answer) throw Error("No matching receiver");
+        return answer;
+      },
+    },
+    tabs: {
+      async create({ url }) {
+        opened.push(data[new URL(url).hash.slice(1)]);
+      },
+      async update(tab, options) {
+        assert.equal(options.active, true);
+        focused.push(tab);
+      },
+    },
+    storage: { session },
+  };
+  vm.runInNewContext(read("selection.js"), { chrome, URL, crypto });
+  const select = (selectionText, pageUrl = topic, tab = 7) =>
+    click({ menuItemId: "briefpatch-gemini", pageUrl, selectionText }, { id: tab });
+  return { data, messages, changes, timers, opened, focused, session, select, chrome };
+}
+
+async function readyToReceive(wire, tabId = 31) {
+  const sent = [];
+  const app = await open(
+    {
+      "/run": (opts) => {
+        sent.push(JSON.parse(opts.body));
+        return sent.length === 1 ? result : { ...result, id: other, parent: id };
+      },
+      ["/patch/" + id]: "patch!",
+      ["/patch/" + other]: "both!",
+    },
+    { wire, tabId },
+  );
+  const { el } = app;
+  el.mode.value = "patch";
+  await el.run.onclick();
+  el.difftab.onclick();
+  assert.equal(el.pickup.hidden, true);
+  el.continue.onclick();
+  assert.equal(el.pickup.hidden, false);
+  await el.receive.onclick();
+  assert.equal(el.listening.hidden, false);
+  return { ...app, sent };
+}
+
+test("One Gemini selection goes to the waiting desk without submitting a job", async () => {
+  const wire = wireDesks();
+  const { el, sent, insertions } = await readyToReceive(wire);
+  assert.deepEqual(Object.keys(wire.data.waiting).sort(), ["from", "ticket", "until"]);
+  el.language.onclick();
+  assert.equal(el.receive.textContent, "取消等待");
+  el.reply.value = "An edited reply";
+  await wire.select("Another thread", topic + "2");
+  await wire.select("Another tab", topic, 8);
+  await wire.select("Another URL", topic + "?mode=other");
+  assert.equal(el.brief.value, "");
+  assert.equal(wire.opened.length, 3);
+  await wire.select("补充测试\n<a>");
+  assert.equal(el.brief.value, "补充测试\n<a>");
+  assert.equal(el.reply.value, "An edited reply");
+  assert.equal(el.pickup.hidden, true);
+  assert.deepEqual(wire.focused, [31]);
+  assert.equal(sent.length, 1);
+  await wire.select("Next task");
+  assert.equal(wire.opened.at(-1).text, "Next task");
+  assert.equal(el.brief.value, "补充测试\n<a>");
+  await el.run.onclick();
+  assert.deepEqual(sent[1], { brief: "补充测试\n<a>", base, mode: "patch", parent: id });
+  assert.deepEqual(insertions, []);
+});
+
+test("Cancelled, edited, expired and abandoned requests fall back to a fresh tab", async () => {
+  for (const action of [
+    "cancel",
+    "type",
+    "silent",
+    "detach",
+    "timer",
+    "expired",
+    "closed",
+    "clear",
+    "disconnect",
+  ]) {
+    const wire = wireDesks();
+    const { el, sent } = await readyToReceive(wire);
+    if (action === "cancel") await el.receive.onclick();
+    if (action === "type" || action === "silent") el.brief.value = "Local work";
+    if (action === "type") el.brief.oninput();
+    if (action === "detach") el.detach.onclick();
+    if (action === "timer") wire.timers[0]();
+    if (action === "expired") wire.data.waiting.until = Date.now() - 1;
+    if (action === "closed") wire.messages.length = 0;
+    if (action === "clear") el.reset.onclick();
+    if (action === "disconnect") await el.disconnect.onclick();
+    const before = el.brief.value;
+    await wire.select("Should not replace local work");
+    assert.equal(wire.opened.length, 1, action);
+    assert.equal(el.brief.value, before, action);
+    assert.deepEqual(wire.focused, []);
+    assert.equal(sent.length, 1);
+  }
+});
+
+test("Only the most recently armed desk receives a selection, once", async () => {
+  const wire = wireDesks();
+  const first = await readyToReceive(wire, 31);
+  const second = await readyToReceive(wire, 32);
+  assert.equal(first.el.listening.hidden, true);
+  wire.timers[0]();
+  await Promise.all([wire.select("First"), wire.select("Second")]);
+  assert.equal(first.el.brief.value, "");
+  assert.equal(second.el.brief.value, "First");
+  assert.equal(wire.opened[0].text, "Second");
+  assert.deepEqual(wire.focused, [32]);
+});
+
+test("An oversized selection does not deliver a prefix or consume the waiting slot", async () => {
+  const wire = wireDesks();
+  const { el } = await readyToReceive(wire);
+  wire.chrome.tabs.update = async () => {
+    throw Error("No focus");
+  };
+  await wire.select("x".repeat(17000));
+  assert.equal(el.brief.value, "");
+  assert.equal(el.run.disabled, true);
+  assert.equal(el.limit.hidden, false);
+  assert.equal(el.listening.hidden, false);
+  await wire.select("x".repeat(16000));
+  assert.equal(el.brief.value.length, 16000);
+  assert.equal(el.limit.hidden, true);
+  assert.equal(el.listening.hidden, true);
+  assert.deepEqual(wire.opened, []);
+});
+
+test("An oversized first selection stays out of storage. A long paste can be edited intact", async () => {
+  const wire = wireDesks();
+  const long = "密".repeat(16000) + "尾";
+  await wire.select(long);
+  const [entry] = wire.opened;
+  assert.ok(entry.tooLong);
+  assert.equal(entry.text, undefined);
+  const { el, calls } = await open({}, { entry });
+  assert.equal(el.brief.value, "");
+  assert.equal(el.recover.hidden, true);
+  assert.equal(el.limit.hidden, false);
+  assert.equal(el.run.disabled, true);
+  el.brief.value = long;
+  el.brief.oninput();
+  await el.run.onclick();
+  assert.equal(el.brief.value, long);
+  assert.equal(el.limit.hidden, false);
+  assert.deepEqual(calls, ["/info"]);
+  el.brief.value = long.slice(1000);
+  el.brief.oninput();
+  assert.equal(el.run.disabled, false);
+  assert.equal(el.limit.hidden, true);
 });
 
 test("Language switching preserves edited content and patch verification", async () => {
