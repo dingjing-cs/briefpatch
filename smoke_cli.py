@@ -6,11 +6,16 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
+from contextlib import contextmanager
+from functools import partial
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import relay
 import runner
 
 REPLY = "Local fixture OK · 完成"
@@ -115,6 +120,39 @@ def local_provider(port):
     return [arg for option in options for arg in ("-c", option)]
 
 
+@contextmanager
+def running(server):
+    with server:
+        thread = threading.Thread(
+            target=server.serve_forever, args=(0.05,), daemon=True
+        )
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def request(api, path, payload=None):
+    conn = HTTPConnection("127.0.0.1", api.server_port, timeout=20)
+    try:
+        headers = {
+            "Origin": f"http://127.0.0.1:{api.server_port}",
+            "Authorization": "Bearer " + api.desk.key,
+            "Content-Type": "application/json",
+        }
+        body = json.dumps(payload).encode() if payload else None
+        conn.request("POST" if body else "GET", path, body, headers)
+        response = conn.getresponse()
+        data = response.read()
+        if response.status != (202 if body else 200):
+            raise RuntimeError(f"Local desk returned HTTP {response.status} for {path}")
+        return data if path.startswith("/patch/") else json.loads(data)
+    finally:
+        conn.close()
+
+
 class CliSmoke(unittest.TestCase):
     check_tools = False
     windows_sandbox = None
@@ -158,39 +196,52 @@ class CliSmoke(unittest.TestCase):
                 )
                 project = root / "source"
                 runner.prepare_demo(project)
-                with ThreadingHTTPServer(("127.0.0.1", 0), Responses) as server:
+                with running(
+                    ThreadingHTTPServer(("127.0.0.1", 0), Responses)
+                ) as server:
                     server.prompts = []
                     server.observed = {}
                     server.issued = set()
                     server.check_tools = self.check_tools
-                    threading.Thread(target=server.serve_forever, daemon=True).start()
-                    try:
-                        self.check_modes(project, server, binary)
-                    finally:
-                        server.shutdown()
+                    cli = runner.configure_cli(binary, self.windows_sandbox)
+                    executor = partial(
+                        runner.execute,
+                        executable=[*cli, *local_provider(server.server_port)],
+                    )
+                    desk = relay.Desk(project, allow_patch=True, executor=executor)
+                    with running(relay.serve(desk, 0)) as api:
+                        self.check_modes(project, server, api)
 
-    def check_modes(self, project, server, binary):
+    def check_modes(self, project, server, api):
         base = runner.git_head(project)
-        cli = runner.configure_cli(binary, self.windows_sandbox)
-        prior = b""
+        self.assertEqual(request(api, "/info")["base"], base)
+        prior = None
         phases = tuple(COMMANDS) if self.check_tools else ("review", "patch")
         for phase in phases:
+            if phase == "follow" and not prior:
+                print("Follow-up skipped because no initial patch was verified.")
+                return
             with self.subTest(phase=phase):
                 marker = f"BRIEFPATCH-PROBE-{phase}"
                 server.phase = phase
                 mode = "patch" if phase == "follow" else phase
-                result = runner.execute(
-                    project,
-                    base,
-                    mode,
-                    marker,
-                    [*cli, *local_provider(server.server_port)],
-                    prior=prior,
-                )
+                payload = {"mode": mode, "base": base, "brief": marker}
+                if prior:
+                    payload["parent"] = prior
+                job = request(api, "/run", payload)["id"]
+                deadline = time.monotonic() + 65
+                result = request(api, "/result/" + job)
+                while result["status"] == "running" and time.monotonic() < deadline:
+                    time.sleep(0.15)
+                    result = request(api, "/result/" + job)
+                self.assertEqual(result["status"], "done", result.get("error"))
+                self.assertEqual((result["id"], result.get("parent")), (job, prior))
                 self.assertIn(marker, server.prompts[-1])
                 self.assertEqual(result["reply"], REPLY)
                 self.assertEqual(result["base"], base)
                 self.assertEqual(runner.git(project, "status", "--porcelain"), b"")
+                diff = request(api, "/patch/" + job) if result["patchBytes"] else b""
+                self.assertEqual(len(diff), result["patchBytes"])
                 if self.check_tools:
                     self.assertIn(
                         phase, server.observed, "Expected a supported CLI shell tool"
@@ -198,10 +249,13 @@ class CliSmoke(unittest.TestCase):
                     if mode == "review":
                         self.assertIn("def greeting", server.observed[phase])
                     else:
-                        self.assertTrue(result["patch"], server.observed[phase][:350])
+                        self.assertTrue(diff, server.observed[phase][:350])
+                        self.assertEqual(
+                            request(api, "/check/" + job), {"id": job, "check": "clean"}
+                        )
                         target = project.parent / phase
                         runner.snapshot(target, project, base)
-                        runner.git(target, "apply", "-", data=result["patch"])
+                        runner.git(target, "apply", "-", data=diff)
                         raw = (target / "sample-change.txt").read_bytes()
                         text = raw.decode(
                             "utf-16" if raw.startswith(b"\xff\xfe") else "utf8"
@@ -210,10 +264,10 @@ class CliSmoke(unittest.TestCase):
                             ["follow"] if phase == "follow" else []
                         )
                         self.assertEqual(text.splitlines(), lines)
-                        prior = result["patch"]
+                        prior = job
                 if mode == "review" or not self.check_tools:
-                    self.assertEqual(result["patch"], b"")
-                print(phase, "OK", len(result["patch"]), "patch bytes")
+                    self.assertEqual(diff, b"")
+                print("HTTP -> Codex -> desk", phase, "OK", len(diff), "patch bytes")
 
 
 if __name__ == "__main__":

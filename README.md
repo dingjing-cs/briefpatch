@@ -39,7 +39,7 @@ Omit `--allow-patch` to enforce review-only runs. If your system uses `python3`,
 1. In Gemini, ask for a plan and acceptance criteria. Paste the relevant part into the desk, or use the optional extension below.
 2. Verify the repository and revision displayed at the top. Remove anything you do not want sent to Codex. Choose **Review only** or **Generate a patch**, then **Send to Codex**.
 3. Inspect **Codex reply** and **Changes**. Edit the reply, then copy it to your chat. The extension can also insert an unsent draft in the original Gemini tab. Neither path posts a message.
-4. Under **Changes**, select **Check against checkout** to compare the patch with your current working tree. The relay reports a moved HEAD, a Git rejection, a successful check with local changes, or a clean check. The check leaves your working tree untouched.
+4. Under **Changes**, select **Check against checkout**. The relay checks the current revision and working tree. It distinguishes a clean check from local edits, a moved HEAD and a failed check. It also flags possible line-ending differences and changes that may already be present.
 5. Save the patch if you want it. Inspect the full file, especially binary changes. From a clean checkout at the displayed revision, check it again before applying.
 
 ```sh
@@ -50,7 +50,9 @@ git apply /path/to/briefpatch.patch
 
 Substitute the downloaded filename, which includes a short run ID. Demo patches apply only to the sample.
 
-The optional check runs [git status with optional locks disabled](https://git-scm.com/docs/git-status#_background_refresh) and [git apply --check](https://git-scm.com/docs/git-apply) on the relay machine. Local changes include unrelated staged, unstaged or visible untracked files. Ignored files and submodule status are excluded from that indicator. The relay disables global Git configuration, hooks and automatic line-ending conversion for its commands. Settings in your terminal may differ. The result reflects a single check and can become stale. It tells you nothing about whether the code works.
+The optional check runs [git status with optional locks disabled](https://git-scm.com/docs/git-status#_background_refresh) and [git apply --check](https://git-scm.com/docs/git-apply) on the relay machine. Local changes include unrelated staged, unstaged or visible untracked files. Ignored files and submodule status are excluded from that indicator. The relay disables global Git configuration and hooks.
+
+The first check disables automatic line-ending conversion. If that fails, a second dry run enables [core.autocrlf](https://git-scm.com/docs/git-config) for that command only. When both fail, the relay tests the reverse direction with and without conversion. A reverse match is a clue that the patch may already be present. Inspect the files before trying again. Neither diagnostic is a clean result. These checks leave your files, Git index and saved configuration untouched. Your own Git settings may differ. Results can become stale, and a successful check says nothing about whether the code works.
 
 ## Continue a patch
 
@@ -108,7 +110,9 @@ python -B smoke_cli.py
 python -B smoke_cli.py --check-tools
 ```
 
-The first test checks prompt transport and replies. The second also asks the installed CLI to read a fixture, create a text file and append a line in a follow-up run. It verifies both patches in clean copies. The fixture uses a temporary home and a local Responses server with fixed commands. It requires a CLI that exposes a supported shell tool. It cannot test an online model or Gemini.
+Both tests start a temporary HTTP desk and a local Responses server. The installed Codex CLI runs with a temporary home. The desk receives a task and returns its result using the same routes as the browser. No online model or Gemini session is involved.
+
+The first test checks prompt transport and replies. Both rows should say `0 patch bytes`. The second asks the CLI to read a fixture, create a text file and append a line in a follow-up run. It requires a supported shell tool. Look for three successful rows. The review should have zero bytes. The patch and follow-up should both have nonzero counts. The test checks each download against its base and applies it in a fresh temporary copy.
 
 On Windows, check the [official sandbox guide](https://learn.chatgpt.com/docs/windows/windows-sandbox). The relay skips saved user configuration and requests no interactive approvals. You can explicitly select a supported Windows sandbox implementation for a run with `--windows-sandbox` on **both** commands below. Use a backend already available and permitted on your device. There is no automatic fallback.
 

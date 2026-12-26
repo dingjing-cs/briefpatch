@@ -91,13 +91,34 @@ def check_patch(source, base, patch):
         "--untracked-files=normal",
         "--ignore-submodules=all",
     )
-    try:
-        git(source, "--no-optional-locks", "apply", "--check", "-", data=patch)
-    except RunError:
-        # An overlapping edit, file collision, or any other Git rejection.
-        result = "rejected"
-    else:
+
+    def applicable(*, crlf=False, reverse=False):
+        # Per-command overrides only. Every invocation is a dry run.
+        config = ["-c", "core.autocrlf=true"] if crlf else []
+        direction = ["--reverse"] if reverse else []
+        try:
+            git(
+                source,
+                "--no-optional-locks",
+                *config,
+                "apply",
+                "--check",
+                *direction,
+                "-",
+                data=patch,
+            )
+            return True
+        except RunError:
+            return False
+
+    if applicable():
         result = "dirty" if dirty else "clean"
+    elif applicable(crlf=True):
+        result = "crlf"
+    elif applicable(reverse=True) or applicable(crlf=True, reverse=True):
+        result = "reverse"
+    else:
+        result = "rejected"
     return result if git_head(source) == base else "moved"
 
 

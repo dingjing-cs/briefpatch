@@ -225,12 +225,15 @@ test("Patch checks are on demand, scoped to the run and never modify the reply",
     ["clean", /passed/],
     ["moved", /HEAD changed/],
     ["dirty", /local changes/],
+    ["crlf", /line-ending conversion/],
+    ["reverse", /already be present/],
     ["rejected", /could not verify/],
     ["unknown", /Unexpected/],
   ]) {
     routes[route] = { id, check };
     await el.check.onclick();
     assert.match(el.outcome.textContent, expected);
+    if (["crlf", "reverse"].includes(check)) assert.equal(el.outcome.className, "warn");
     assert.equal(el.reply.value, result.reply);
     assert.equal(el.download.disabled, false);
   }

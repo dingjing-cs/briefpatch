@@ -616,6 +616,14 @@ $("check").onclick = async () => {
         "HEAD changed. Return to the base commit in a clean checkout or run again.",
         "HEAD 已变化。请使用对应提交的干净副本，或基于新版本重跑。",
       ],
+      crlf: [
+        "Only the check with automatic line-ending conversion passed. Inspect local changes and run git apply --check in your own terminal.",
+        "只在启用自动换行转换的检查中通过。请核对本地改动，并在自己的终端运行 git apply --check。",
+      ],
+      reverse: [
+        "Only the reverse check passed. The changes may already be present. Inspect the files before applying again.",
+        "只有反向检查通过。可能已经应用了这份补丁，请先核对文件，避免重复操作。",
+      ],
       rejected: [
         "Git could not verify this patch. Inspect the checkout for conflicts.",
         "Git 检查未通过。请检查原仓库是否有冲突。",

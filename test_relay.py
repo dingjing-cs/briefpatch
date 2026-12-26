@@ -133,33 +133,55 @@ class Snapshots(unittest.TestCase):
             self.run_task("review")
         self.assertEqual(check_patch(self.source, self.rev, b"unused"), "moved")
 
+    def assert_check(self, tree, patch, expected):
+        def state():
+            files = [tree / ".git/index", tree / ".git/config"]
+            files += [p for p in tree.iterdir() if p.is_file()]
+            return git_head(tree), {
+                p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files
+            }
+
+        before = state()
+        self.assertEqual(check_patch(tree, self.rev, patch), expected)
+        self.assertEqual(state(), before)
+
     def test_check_is_read_only_for_clean_dirty_staged_and_conflicting_trees(self):
         patch = self.run_task("patch", "patch")["patch"]
 
-        def state(source):
-            index = source / ".git/index"
-            return (
-                index.read_bytes(),
-                index.stat().st_mtime_ns,
-                {p.name: p.read_bytes() for p in source.iterdir() if p.is_file()},
-                git_head(source),
-            )
-
-        def check(source, expected):
-            before = state(source)
-            self.assertEqual(check_patch(source, self.rev, patch), expected)
-            self.assertEqual(before, state(source))
-
-        check(self.source, "rejected")
+        self.assert_check(self.source, patch, "rejected")
         (self.source / "greet.py").write_bytes(SAMPLE.encode())
-        check(self.source, "dirty")
+        self.assert_check(self.source, patch, "dirty")
         git(self.source, "add", "uncommitted")
-        check(self.source, "dirty")
+        self.assert_check(self.source, patch, "dirty")
         fresh = self.root / "fresh"
         snapshot(fresh, self.source, self.rev)
-        check(fresh, "clean")
+        self.assert_check(fresh, patch, "clean")
         (fresh / "a file.txt").write_bytes(b"do not overwrite")
-        check(fresh, "rejected")
+        self.assert_check(fresh, patch, "rejected")
+
+    def test_check_distinguishes_line_endings_replays_and_conflicts(self):
+        patch = self.run_task("patch", "patch")["patch"]
+        for mode in ("true", "false"):
+            with self.subTest(autocrlf=mode):
+                tree = self.root / ("临时 副本 " + mode)
+                config = "core.autocrlf=" + mode
+                git(
+                    self.root,
+                    "-c",
+                    config,
+                    "clone",
+                    "--no-local",
+                    str(self.source),
+                    str(tree),
+                )
+                path = tree / "greet.py"
+                self.assertEqual(b"\r\n" in path.read_bytes(), mode == "true")
+
+                self.assert_check(tree, patch, "crlf" if mode == "true" else "clean")
+                git(tree, "-c", config, "apply", "-", data=patch)
+                self.assert_check(tree, patch, "reverse")
+                path.write_bytes(b"independent edit\r\n")
+                self.assert_check(tree, patch, "rejected")
 
     def test_fail_closed(self):
         for text, reason in [
