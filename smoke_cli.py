@@ -37,7 +37,12 @@ class Responses(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.prompts.append(str(body["input"]))
+        prompt = str(body["input"])
+        self.server.prompts.append(prompt)
+        if "BRIEFPATCH-PROBE-stop" in prompt:
+            self.server.arrived.set()
+            self.server.release.wait(30)
+            return
         item = {
             "type": "message",
             "id": "msg_demo",
@@ -155,6 +160,7 @@ def request(api, path, payload=None):
 
 class CliSmoke(unittest.TestCase):
     check_tools = False
+    check_stop = False
     windows_sandbox = None
 
     def test_real_cli_with_local_responses(self):
@@ -202,6 +208,8 @@ class CliSmoke(unittest.TestCase):
                     server.prompts = []
                     server.observed = {}
                     server.issued = set()
+                    server.arrived = threading.Event()
+                    server.release = threading.Event()
                     server.check_tools = self.check_tools
                     cli = runner.configure_cli(binary, self.windows_sandbox)
                     executor = partial(
@@ -210,7 +218,42 @@ class CliSmoke(unittest.TestCase):
                     )
                     desk = relay.Desk(project, allow_patch=True, executor=executor)
                     with running(relay.serve(desk, 0)) as api:
+                        if self.check_stop:
+                            self.stop_waiting_cli(project, server, api)
                         self.check_modes(project, server, api)
+
+    def stop_waiting_cli(self, project, server, api):
+        # Hold a local model response until the relay confirms the CLI exited.
+        base = runner.git_head(project)
+        self.assertTrue(request(api, "/info")["canCancel"])
+        payload = {"mode": "review", "base": base, "brief": "BRIEFPATCH-PROBE-stop"}
+        job = request(api, "/run", payload)["id"]
+        try:
+            self.assertTrue(
+                server.arrived.wait(20), "Local CLI did not reach the fixture."
+            )
+            start = time.monotonic()
+            reply = request(api, "/cancel", {"id": job})
+            self.assertEqual((reply["id"], reply["stopping"]), (job, True))
+            while True:
+                status = request(api, "/result/" + job)
+                if status["status"] != "running" or time.monotonic() - start > 12:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(
+                status,
+                {"status": "cancelled", "id": job, "mode": "review", "base": base},
+            )
+            self.assertEqual(runner.git(project, "status", "--porcelain"), b"")
+            if os.name == "nt":
+                self.assertFalse(list(runner.scratch_parent().glob("briefpatch-*")))
+            print(
+                "HTTP -> Codex -> desk stop OK",
+                round(time.monotonic() - start, 2),
+                "seconds",
+            )
+        finally:
+            server.release.set()
 
     def check_modes(self, project, server, api):
         base = runner.git_head(project)
@@ -278,7 +321,13 @@ if __name__ == "__main__":
         help="Also request one fixed read and two fixed writes in scratch copies.",
     )
     parser.add_argument("--windows-sandbox", choices=runner.WINDOWS_SANDBOXES)
+    parser.add_argument(
+        "--check-stop",
+        action="store_true",
+        help="Stop a separate CLI while it waits for a local reply. Then check a fresh run.",
+    )
     options = parser.parse_args()
     CliSmoke.check_tools = options.check_tools
+    CliSmoke.check_stop = options.check_stop
     CliSmoke.windows_sandbox = options.windows_sandbox
     unittest.main(argv=["smoke_cli.py"])

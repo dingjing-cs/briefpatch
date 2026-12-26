@@ -44,6 +44,7 @@ class Desk:
         self.checking = threading.Lock()
         self.executor = executor
         self.state = {"status": "idle"}
+        self.stop = threading.Event()
         self.patch = b""
         self.previous = {}
 
@@ -56,6 +57,7 @@ class Desk:
             "example": DEMO_BRIEF if source is None else "",
             "nextExample": DEMO_NEXT if source is None else "",
             "canContinue": self.allow_patch,
+            "canCancel": True,
             "allowPatch": self.allow_patch,
             "hasResult": "id" in self.state,
         }
@@ -124,6 +126,7 @@ class Desk:
                     del self.previous[next(iter(self.previous))]
             job = secrets.token_hex(16)
             self.patch = b""
+            self.stop = threading.Event()
             self.state = {"id": job, "status": "running", "mode": mode, "base": base}
             if parent:
                 self.state["parent"] = parent
@@ -132,27 +135,55 @@ class Desk:
             ).start()
             return 202, dict(self.state)
 
+    def cancel(self, data):
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"id"}
+            or not isinstance(data["id"], str)
+            or not re.fullmatch(r"[0-9a-f]{32}", data["id"])
+        ):
+            return 400, {"error": "Expected a run ID."}
+        with self.lock:
+            if self.state.get("id") != data["id"] or self.state["status"] != "running":
+                return 409, {"error": "That run is no longer active."}
+            self.stop.set()
+            self.state["stopping"] = True
+            return 202, dict(self.state)
+
     def _run(self, base, mode, text, prior):
+        error = None
         try:
             opts = {"prior": prior} if prior else {}
-            result = self.executor(self.source, base, mode, text, **opts)
-            with self.lock:
-                self.patch = result["patch"]
-                if prior and self.patch == prior:
-                    self.state["samePatch"] = True
-                self.state.update(
-                    status="done",
-                    reply=result["reply"],
-                    base=result["base"],
-                    patchBytes=len(self.patch),
-                )
+            result = self.executor(
+                self.source, base, mode, text, stop=self.stop, **opts
+            )
+            patch = result["patch"]
+            outcome = {
+                "status": "done",
+                "reply": result["reply"],
+                "base": result["base"],
+                "patchBytes": len(patch),
+            }
         except Exception as exc:  # noqa: BLE001 - end the job even on unexpected errors
+            error = type(exc).__name__
             message = (
                 str(exc) if isinstance(exc, RunError) else "Check the relay terminal."
             )
-            print("Run failed:", type(exc).__name__, flush=True)
-            with self.lock:
+        # Keep the running slot until the worker has returned and cleaned up.
+        # The same lock orders late cancellation against publishing a result.
+        with self.lock:
+            if self.stop.is_set():
+                self.state.pop("stopping", None)
+                self.state["status"] = "cancelled"
+                self.patch = b""
+            elif error:
+                print("Run failed:", error, flush=True)
                 self.state.update(status="failed", error=message)
+            else:
+                self.patch = patch
+                if prior and self.patch == prior:
+                    self.state["samePatch"] = True
+                self.state.update(outcome)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -235,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         desk.checking.release()
                     return self.send(200, {"id": job, "check": outcome})
-        if self.command == "POST" and self.path == "/run":
+        if self.command == "POST" and self.path in ("/run", "/cancel"):
             if self.headers.get_content_type() != "application/json":
                 return self.send(415, {"error": "JSON required."})
             try:
@@ -249,7 +280,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = json.loads(body.decode("utf-8"))
             except (ValueError, RecursionError):
                 return self.send(400, {"error": "Invalid JSON."})
-            return self.send(*desk.start(data))
+            route = desk.start if self.path == "/run" else desk.cancel
+            return self.send(*route(data))
         return self.send(
             404,
             {"error": "Result unavailable. The relay keeps the four most recent runs."},

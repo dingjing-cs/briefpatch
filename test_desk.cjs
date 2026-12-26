@@ -212,6 +212,145 @@ test("Disconnect during the run ignores the late reply and clears recovery state
   assert.equal(stored.size, 0);
 });
 
+function blockedPoll() {
+  let started, finish;
+  const ready = new Promise((resolve) => {
+    started = resolve;
+  });
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  return {
+    ready,
+    finish,
+    handler: () => {
+      started();
+      return pending;
+    },
+  };
+}
+
+test("stop requires confirmation, targets only the viewed run and never delivers late text", async () => {
+  const poll = blockedPoll();
+  const { el, ctx, calls, stored, insertions } = await open({
+    "/info": { ...info, canCancel: true },
+    "/run": running,
+    ["/result/" + id]: poll.handler,
+    "/cancel": (opts) => {
+      assert.equal(opts.method, "POST");
+      assert.deepEqual(JSON.parse(opts.body), { id });
+      return { ...running, stopping: true };
+    },
+  });
+  const task = el.run.onclick();
+  await poll.ready;
+  assert.equal(el.cancel.hidden, false);
+  assert.equal(el.run.hidden, true);
+  ctx.confirm = () => false;
+  await el.cancel.onclick();
+  assert.equal(calls.includes("/cancel"), false);
+  ctx.confirm = (message) => {
+    assert.ok(message.includes(id.slice(0, 8)));
+    return true;
+  };
+  await el.cancel.onclick();
+  el.language.onclick();
+  assert.equal(el.cancel.disabled, true);
+  assert.match(el.cancel.textContent, /正在停止/);
+  await el.cancel.onclick();
+  assert.equal(calls.filter((r) => r === "/cancel").length, 1);
+  poll.finish({ ...result, status: "cancelled" });
+  await task;
+  assert.equal(el.status.textContent, "已停止");
+  assert.equal(el.reply.value, "");
+  assert.equal(el.cancel.hidden, true);
+  assert.equal(el.run.hidden, false);
+  assert.equal(el.run.disabled, false);
+  assert.equal(el.draft.hidden, true);
+  assert.equal(el.brief.value, sample);
+  assert.equal(stored.size, 0);
+  assert.equal(insertions.length, 0);
+  assert.equal(calls.includes("/patch/" + id), false);
+});
+
+test("a stopped follow-up can recover its parent for review but never inserts a draft", async () => {
+  const { el, stored, calls } = await open(
+    {
+      "/info": { ...info, canCancel: true },
+      ["/result/" + id]: { ...running, status: "cancelled", parent: other },
+      ["/result/" + other]: { ...result, id: other },
+      ["/patch/" + other]: "parent",
+    },
+    { selection: false, saved: id },
+  );
+  await el.recover.onclick();
+  assert.equal(el.status.textContent, "Stopped");
+  assert.deepEqual([...stored.values()], [other]);
+  assert.equal(el.recover.hidden, false);
+  assert.equal(calls.includes("/result/" + other), false);
+  await el.recover.onclick();
+  assert.equal(el.reply.value, result.reply);
+  assert.equal(el.download.disabled, false);
+  assert.equal(el.draft.hidden, true);
+  assert.equal(calls.includes("/run"), false);
+});
+
+test("failed or late stop requests cannot replace a completed result", async () => {
+  const poll = blockedPoll(),
+    response = blockedPoll();
+  let failed = false;
+  const { el, calls } = await open({
+    "/info": { ...info, canCancel: true },
+    "/run": running,
+    ["/result/" + id]: poll.handler,
+    ["/patch/" + id]: "patch!",
+    "/cancel": () => {
+      if (!failed) {
+        failed = true;
+        throw Error("disconnected");
+      }
+      return response.handler();
+    },
+  });
+  const task = el.run.onclick();
+  await poll.ready;
+  await el.cancel.onclick();
+  assert.match(el.error.textContent, /Cannot reach/);
+  assert.equal(el.cancel.disabled, false);
+  const request = el.cancel.onclick();
+  await response.ready;
+  poll.finish(result);
+  await task;
+  response.finish(new Response(JSON.stringify({ error: "too late" }), { status: 409 }));
+  await request;
+  assert.equal(el.status.textContent, "Complete");
+  assert.equal(el.reply.value, "First run");
+  assert.equal(el.error.textContent, "");
+  assert.equal(calls.filter((r) => r === "/run").length, 1);
+});
+
+test("a pending stop from another desk is displayed without resubmitting it", async () => {
+  const poll = blockedPoll();
+  const { el, calls } = await open(
+    {
+      "/info": { ...info, canCancel: true },
+      "/latest": { ...running, stopping: true },
+      ["/result/" + id]: poll.handler,
+    },
+    { selection: false },
+  );
+  const task = el.recover.onclick();
+  await poll.ready;
+  assert.equal(el.cancel.disabled, true);
+  assert.match(el.status.textContent, /Stopping/);
+  await el.cancel.onclick();
+  assert.equal(calls.includes("/cancel"), false);
+  poll.finish({ ...running, status: "cancelled" });
+  await task;
+  assert.equal(el.status.textContent, "Stopped");
+  assert.equal(el.draft.hidden, true);
+});
+
 test("Patch checks are on demand, scoped to the run and never modify the reply", async () => {
   const route = "/check/" + id;
   const routes = { "/run": result, ["/patch/" + id]: "patch!" };

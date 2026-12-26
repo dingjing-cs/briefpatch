@@ -8,7 +8,9 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch as mock_patch
 
 from relay import Desk, serve
 from runner import (
@@ -77,6 +79,62 @@ class Snapshots(unittest.TestCase):
 
     def run_task(self, text, mode="review"):
         return execute(self.source, self.rev, mode, text, self.cmd)
+
+    def test_cancel_during_stalled_stdin_removes_snapshot(self):
+        # Start a real child without reading the prompt. Even a full pipe
+        # must not stop the relay from terminating its own command.
+        script = Path(self.cmd[1])
+        script.write_text(
+            "from pathlib import Path\nimport time\n"
+            "Path('greet.py').write_bytes(b'partial edit')\n"
+            "Path(__file__).with_suffix('.started').write_text(str(Path.cwd()), encoding='utf8')\n"
+            "time.sleep(15)\n",
+            encoding="utf8",
+        )
+        marker = script.with_suffix(".started")
+        stop = threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                execute,
+                self.source,
+                self.rev,
+                "patch",
+                "读" * 16000,
+                self.cmd,
+                stop=stop,
+            )
+            try:
+                for _ in range(300):
+                    if marker.exists() and marker.stat().st_size:
+                        break
+                    if future.done():
+                        future.result()
+                    time.sleep(0.025)
+                root = Path(marker.read_text("utf8"))
+                self.assertTrue(root.is_dir())
+            finally:
+                stop.set()
+            with self.assertRaisesRegex(RunError, "cancelled"):
+                future.result(timeout=8)
+        self.assertFalse(root.parent.exists())
+        self.assertEqual((self.source / "greet.py").read_bytes(), b"unsaved edits")
+        self.assertEqual(git_head(self.source), self.rev)
+
+    def test_timeout_and_pre_cancel(self):
+        Path(self.cmd[1]).write_text("import time\ntime.sleep(10)\n", encoding="utf8")
+        with (
+            mock_patch("runner.TIMEOUT", 0.25),
+            self.assertRaisesRegex(RunError, "time limit"),
+        ):
+            self.run_task("timeout")
+        stop = threading.Event()
+        stop.set()
+        with (
+            mock_patch("runner.snapshot") as clone,
+            self.assertRaisesRegex(RunError, "cancelled"),
+        ):
+            execute(self.source, self.rev, "review", "skip", self.cmd, stop=stop)
+        clone.assert_not_called()
 
     def test_input_is_data(self):
         text = "你好 $HOME && echo 'ok' | ;\n- second line"
@@ -310,10 +368,73 @@ class HTTP(unittest.TestCase):
         self.assertIn(b"pairing key", response.read())
         self.assertEqual(self.desk.state["status"], "idle")
 
+    def test_stop_only_the_identified_worker_and_discard_late_output(self):
+        cleanup = threading.Event()
+        signalled = threading.Event()
+
+        def slow(*args, stop):
+            if stop.wait(timeout=5):
+                signalled.set()
+            cleanup.wait(timeout=5)
+            return {"reply": "discard", "patch": b"discard", "base": "demo"}
+
+        self.desk.executor = slow
+        code, body = self.request("/run", self.valid)
+        self.assertEqual(code, 202)
+        job = json.loads(body)["id"]
+        req = {"id": job}
+        try:
+            self.assertEqual(self.request("/cancel", req, Authorization="")[0], 401)
+            self.assertEqual(
+                self.request("/cancel", req, Origin="https://example.org")[0], 403
+            )
+            self.assertEqual(self.request("/cancel")[0], 404)
+            for invalid in (
+                [],
+                {},
+                {"id": 1},
+                {"id": job, "extra": "test"},
+                {"id": "latest"},
+            ):
+                self.assertEqual(self.request("/cancel", invalid)[0], 400)
+            self.assertEqual(self.request("/cancel", {"id": "b" * 32})[0], 409)
+            self.assertFalse(signalled.is_set())
+            for _ in range(2):
+                status, body = self.request("/cancel", req)
+                self.assertEqual(status, 202)
+                self.assertTrue(json.loads(body)["stopping"])
+            self.assertTrue(signalled.wait(timeout=2))
+            self.assertEqual(self.request("/run", self.valid)[0], 409)
+        finally:
+            cleanup.set()
+        for _ in range(100):
+            if self.desk.result(job)[0]["status"] == "cancelled":
+                break
+            time.sleep(0.01)
+        record = json.loads(self.request("/result/" + job)[1])
+        self.assertEqual(record["status"], "cancelled")
+        for field in ("reply", "patchBytes", "error", "stopping"):
+            self.assertNotIn(field, record)
+        self.assertEqual(self.request("/patch/" + job)[0], 404)
+        self.assertEqual(self.request("/cancel", req)[0], 409)
+
+        self.desk.executor = execute
+        code, body = self.request("/run", self.valid)
+        self.assertEqual(code, 202)
+        self.assertEqual(self.request("/cancel", req)[0], 409)
+        next_job = json.loads(body)["id"]
+        for _ in range(200):
+            state = self.desk.result(next_job)[0]["status"]
+            if state != "running":
+                break
+            time.sleep(0.025)
+        self.assertEqual(state, "done")
+        self.assertEqual(self.desk.result(job)[0]["status"], "cancelled")
+
     def test_one_job(self):
         stop = threading.Event()
 
-        def wait(*args):
+        def wait(*args, **kwargs):
             stop.wait(timeout=5)
             return {"reply": "finished", "patch": b"mock patch", "base": "test"}
 
@@ -335,7 +456,7 @@ class HTTP(unittest.TestCase):
         self.assertEqual(self.request("/patch/previous")[0], 404)
 
     def test_identical_followup_is_reported(self):
-        def echo(_source, base, _mode, _text, *, prior):
+        def echo(_source, base, _mode, _text, *, prior, stop):
             return {"reply": "No change", "base": base, "patch": prior}
 
         self.desk.executor = echo
@@ -347,7 +468,7 @@ class HTTP(unittest.TestCase):
         job = "c" * 32
         received = []
 
-        def executor(_source, _base, _mode, text, *, prior):
+        def executor(_source, _base, _mode, text, *, prior, stop):
             received.append((prior, text))
             return {"reply": "done", "patch": b"combined", "base": "demo"}
 
@@ -389,7 +510,7 @@ class HTTP(unittest.TestCase):
         self.assertEqual(self.desk.result()[1], b"wrong base")
 
     def test_paused_tabs_get_the_matching_reply_and_patch(self):
-        def echo(_source, _base, _mode, text):
+        def echo(_source, _base, _mode, text, *, stop):
             return {"reply": text.upper(), "patch": text.encode(), "base": "demo"}
 
         self.desk.executor = echo

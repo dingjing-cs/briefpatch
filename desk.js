@@ -11,6 +11,8 @@ let parentId = null;
 let lastSent = "";
 let checking = false;
 let running = false;
+let activeRun = null;
+let stopping = false;
 let generation = 0;
 let pendingSelection = "";
 let rejectedSelection = false;
@@ -101,6 +103,7 @@ async function ask(path, body, raw = false) {
       "Result unavailable. The relay keeps the four most recent runs.":
         "结果已不可用。服务只保留最近四次任务。",
       "A run is already in progress.": "已有任务正在运行，请稍后再试。",
+      "That run is no longer active.": "这次任务已经结束。",
       "A patch check is in progress.": "正在检查其他补丁，请稍后再试。",
       "Prior patch unavailable. No task started.": "上次的补丁已不可用。本轮任务未启动。",
       "That patch belongs to a different commit.": "该补丁对应另一提交，无法继续修改。",
@@ -139,6 +142,13 @@ function update() {
     : t("Receive next Gemini selection", "接收下一段选文");
   $("count").textContent = length.toLocaleString() + " / 16,000";
   $("run").disabled = running || inserting || !$("brief").value.trim() || length > 16000;
+  const canStop = !!(running && activeRun && info?.canCancel);
+  $("run").hidden = canStop;
+  $("cancel").hidden = !canStop;
+  $("cancel").disabled = stopping || !canStop;
+  $("cancel").textContent = stopping
+    ? t("Stopping…", "正在停止…")
+    : t("Stop run", "停止任务") + (canStop ? " · " + activeRun.slice(0, 8) : "");
   $("mode").disabled = running || !!parentId;
   $("continuation").hidden = !parentId;
   $("hint").hidden = !!parentId;
@@ -219,7 +229,11 @@ function preview(text) {
 async function watch(state, epoch) {
   const id = state.id;
   while (state.status === "running") {
-    label("status", "Running", "运行中");
+    if (!/^[0-9a-f]{32}$/.test(id)) throw new Error("Missing run reference.");
+    activeRun = id;
+    stopping = stopping || !!state.stopping;
+    if (stopping) label("status", "Stopping…", "正在停止…");
+    else label("status", "Running", "运行中");
     running = true;
     update();
     await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -227,6 +241,30 @@ async function watch(state, epoch) {
     state = await ask("/result/" + id);
     if (epoch !== generation) return;
     if (id !== state.id) throw new Error("Relay returned an unexpected run. Reconnect and retry.");
+  }
+  activeRun = null;
+  stopping = false;
+  update();
+  if (state.status === "cancelled") {
+    // Offer a retained parent only through explicit read-only recovery.
+    recoveryId = /^[0-9a-f]{32}$/.test(state.parent) ? state.parent : null;
+    rememberJob(recoveryId);
+    info.hasResult = false;
+    $("error").textContent = "";
+    label("status", "Stopped", "已停止");
+    if (recoveryId)
+      label(
+        "meta",
+        "No result saved. Recover the earlier patch below if still available.",
+        "本轮结果已丢弃。可尝试恢复上轮补丁。",
+      );
+    else
+      label(
+        "meta",
+        "This run was stopped. No reply or patch was saved.",
+        "本轮任务已停止，没有保留回复或补丁。",
+      );
+    return;
   }
   if (state.status === "failed") {
     recoveryId = null;
@@ -339,6 +377,8 @@ async function withRun(action, source = null, expectedId = null, sent = "") {
   } finally {
     if (epoch === generation) {
       running = false;
+      activeRun = null;
+      stopping = false;
       update();
     }
   }
@@ -408,6 +448,8 @@ $("pair").addEventListener("submit", (e) => {
 $("disconnect").onclick = async () => {
   generation++;
   running = false;
+  activeRun = null;
+  stopping = false;
   token = "";
   info = null;
   rejectedSelection = false;
@@ -535,6 +577,41 @@ if (extension) {
     $("brief").focus();
   });
 }
+$("cancel").onclick = async () => {
+  if (!running || !activeRun || stopping || !info?.canCancel) return;
+  const id = activeRun,
+    epoch = generation;
+  if (
+    !confirm(
+      t(
+        "Stop run " +
+          id.slice(0, 8) +
+          " and discard this round? This cannot recall data already sent or undo usage.",
+        "停止任务 " +
+          id.slice(0, 8) +
+          " 并丢弃本轮结果？已发送的内容无法撤回，已消耗的额度不会恢复。",
+      ),
+    )
+  )
+    return;
+  stopping = true;
+  $("error").textContent = "";
+  label("status", "Stopping…", "正在停止…");
+  update();
+  try {
+    const accepted = await ask("/cancel", { id });
+    if (accepted.id !== id || !accepted.stopping)
+      throw new Error(t("Stop request not confirmed.", "未确认停止请求。"));
+  } catch (error) {
+    if (epoch !== generation || id !== activeRun) return;
+    // Keep polling. Completion can win the race with the stop request.
+    if (error.status === 409) return;
+    $("error").textContent = error.message;
+    stopping = false;
+    label("status", "Running", "运行中");
+    update();
+  }
+};
 $("recover").onclick = () => {
   if (running || !info || $("recover").hidden) return;
   const id = recoveryId;

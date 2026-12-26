@@ -5,6 +5,8 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 TIMEOUT = 900
@@ -174,7 +176,67 @@ def scratch_parent():
     return None
 
 
-def run_cli(executable, checkout, mode, brief, continuing=False):
+def check_stop(stop):
+    if stop is not None and stop.is_set():
+        raise RunError("Run cancelled.")
+
+
+def stop_process(proc):
+    """Best effort for children. Target only the CLI started by this worker."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+            subprocess.run(
+                [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def communicate(proc, prompt, stop):
+    # A CLI may stall before reading a large prompt. Watch from another thread
+    # so cancellation and the deadline also cover a blocked stdin write.
+    finished = threading.Event()
+    expired = threading.Event()
+    deadline = time.monotonic() + TIMEOUT
+
+    def watch():
+        while not finished.wait(0.15):
+            if stop is not None and stop.is_set():
+                break
+            if time.monotonic() >= deadline:
+                expired.set()
+                break
+        else:
+            return
+        stop_process(proc)
+
+    monitor = threading.Thread(target=watch)
+    monitor.start()
+    try:
+        proc.communicate(prompt.encode("utf-8"))
+    finally:
+        finished.set()
+        monitor.join()
+        if proc.poll() is None:
+            stop_process(proc)
+        proc.wait()
+    check_stop(stop)
+    if expired.is_set():
+        raise RunError("Codex exceeded its 15 minute time limit.")
+
+
+def run_cli(executable, checkout, mode, brief, continuing=False, stop=None):
     prompt = (
         "Work in this temporary Git snapshot. "
         + (
@@ -221,6 +283,7 @@ def run_cli(executable, checkout, mode, brief, continuing=False):
     scratch = checkout.parent / "scratch"
     scratch.mkdir()
     env.update(TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
+    check_stop(stop)
     proc = subprocess.Popen(
         codex_command(executable, mode, output),
         cwd=checkout,
@@ -230,23 +293,7 @@ def run_cli(executable, checkout, mode, brief, continuing=False):
         stderr=subprocess.DEVNULL,
         start_new_session=os.name != "nt",
     )
-    try:
-        proc.communicate(prompt.encode("utf-8"), timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
-                capture_output=True,
-                check=False,
-            )
-        else:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        proc.kill()
-        proc.wait()
-        raise RunError("Codex exceeded its 15 minute time limit.") from None
+    communicate(proc, prompt, stop)
     if proc.returncode:
         raise RunError(
             f"Codex exited with status {proc.returncode}. "
@@ -317,7 +364,8 @@ def changes(folder, base):
         return out.read()
 
 
-def execute(source, base, mode, brief, executable=None, *, prior=b""):
+def execute(source, base, mode, brief, executable=None, *, prior=b"", stop=None):
+    check_stop(stop)
     if prior and mode != "patch":
         raise RunError("Only patch mode can continue from a patch.")
     with tempfile.TemporaryDirectory(
@@ -331,6 +379,7 @@ def execute(source, base, mode, brief, executable=None, *, prior=b""):
             base = git_head(folder)
         else:
             snapshot(folder, source, base)
+        check_stop(stop)
         if prior:
             # Only replay bytes from the relay's retained job. Staging also
             # preserves new files if a later edit changes .gitignore.
@@ -358,8 +407,11 @@ def execute(source, base, mode, brief, executable=None, *, prior=b""):
                 mode,
                 brief,
                 continuing=bool(prior),
+                stop=stop,
             )
+        check_stop(stop)
         patch = changes(folder, base)
+        check_stop(stop)
         if mode == "review" and patch:
             raise RunError("Unexpected edits during review. Snapshot discarded.")
         # The fixture commit is created anew on each run and its timestamp varies.

@@ -86,6 +86,14 @@ This is experimental. It checks the original tab and full URL, then looks for on
 
 The extension uses [context menus](https://developer.chrome.com/docs/extensions/reference/api/contextMenus) for selected text, [session storage](https://developer.chrome.com/docs/extensions/reference/api/storage) for the pending selection, tab reference and current key, and a loopback host permission for relay requests to port 47291. The context menu grants temporary [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) access. Only the confirmed return step uses [scripting](https://developer.chrome.com/docs/extensions/reference/api/scripting) to run [the editor helper](draft.js) once. No permanent Gemini host permission, transcript watcher or cookie access is needed.
 
+## Stop a run
+
+While the CLI is running, choose **Stop run** and check the short run ID in the confirmation. Wait for **Stopped**. A stop request applies only to that run. A second job cannot start while the relay waits for the first worker to exit. If the result was already saved before the request arrived, the desk shows the completed result.
+
+Stopping discards this round's reply and patch. When you stop a follow-up, the earlier patch can still be recovered if it remains in the relay. Closing a tab or disconnecting leaves a job running. A paired desk can load the latest run, check its ID and request a stop.
+
+The relay asks the local CLI process tree to exit. A Git operation in progress may finish first. Detached processes can outlive the CLI. Stopping cannot recall context already sent, undo provider usage or guarantee a remote request has ended. Use `python -B smoke_cli.py --check-stop` to exercise a stop during a simulated local response, then verify that a fresh run works. This starts and terminates a dedicated test CLI in an isolated sample.
+
 ## Recover interrupted work
 
 If polling stops after the relay accepts a job, click **Recover this tab’s run**. Recovery only reads the saved result. It will not start Codex again. A fresh desk can also **Load latest run from this relay**. Check the run ID, mode and commit before using any output. Replies you edited locally cannot be restored from the relay.
@@ -93,6 +101,8 @@ If polling stops after the relay accepts a job, click **Recover this tab’s run
 Each paired tab can read results on that relay. A new Gemini selection does not load an unrelated response. Recovered patches at the current commit can be used for follow-ups, with draft insertion disabled. If a submission was interrupted before a run ID appeared, check the latest result in a fresh desk before submitting again.
 
 ## Protocol and limits
+
+The stop endpoint requires the same pairing key as other job requests. If `GET /info` advertises `canCancel`, send only the active run's 32-character hexadecimal `id` as a JSON object to `POST /cancel`. A 202 response means stop requested. Keep polling the same result until its status is `cancelled`. A stale or finished run returns 409. Multiple paired desks share the ability to stop that run.
 
 - The Python server binds to IPv4 loopback. Its static files are public locally. API requests need the random pairing key as a bearer token. Do not port-forward this service or share the key. Restart to rotate it. Disconnect clears the key in the current page and extension session, but cannot revoke other open tabs.
 - The desk fetches `GET /info`, then posts `brief`, `mode` and `base` to `POST /run`. Only patch mode accepts an optional `parent` run ID. No path, patch contents or CLI flags can be supplied by the page. One job runs at a time. The desk polls `GET /result/{id}` and retrieves raw patch bytes from `GET /patch/{id}`. `GET /latest` retrieves the latest run on request. Keep the relay and extension on the same version.
