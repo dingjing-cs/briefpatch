@@ -164,6 +164,8 @@ class Desk:
                 "base": result["base"],
                 "patchBytes": len(patch),
             }
+            if prior and "round" in result:
+                outcome["round"] = result["round"]
         except Exception as exc:  # noqa: BLE001 - end the job even on unexpected errors
             error = type(exc).__name__
             message = (

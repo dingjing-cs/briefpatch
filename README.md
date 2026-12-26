@@ -24,7 +24,7 @@ Open [the local desk](http://127.0.0.1:47291/), paste the pairing key from your 
 +    return "Hello, " + (name.strip() or "Guest")
 ```
 
-Choose **Check against sample** to try the patch in a fresh copy. Then click **Continue from this patch → Run second example**. The second step adds tests. Open **Changes** to see both `greet.py` and `test_greet.py` in one patch. Switch languages in the header at any time. Stop the relay with Ctrl+C before switching to a real project.
+Choose **Check against sample** to try the patch in a fresh copy. Then click **Continue from this patch → Run second example**. Open **This round** to see the new tests in `test_greet.py`. Switch to **Changes** to see both `greet.py` and `test_greet.py` in one patch. Switch languages in the header at any time. Stop the relay with Ctrl+C before switching to a real project.
 
 ## Work on a project
 
@@ -60,7 +60,10 @@ Suppose the first run fixes a bug and Gemini suggests one more test. Review the 
 
 1. In the **same desk**, choose **Changes → Continue from this patch**. Check the short run ID above the brief. Paste the new instruction. Use **Remove patch** to go back to a fresh task.
 2. Confirm the follow-up. The relay replays the selected patch in a fresh copy of the same commit, then asks Codex to work there. The old conversation, shell session and edited reply are left behind. A new tab opened from Gemini always starts independently.
-3. Review the combined diff against the original commit. It may undo earlier edits. Apply just the last patch once. **No patch** means Git found no net change. **Unchanged** means the patch bytes match the previous run.
+3. Check **This round** for edits since the selected parent. For example, if the first run added a file and the second deleted it, the deletion appears here. The combined patch omits that file entirely.
+4. Go to **Changes** to check and save the combined diff against the original commit. Apply just the last patch once. **No net changes** means Git sees none of the prior edits left in the final diff. **Unchanged** means the patch bytes match the previous run.
+
+For a follow-up, the relay records the Git tree immediately after replaying the parent in the disposable clone. It compares the final files against that tree, even if the CLI has staged changes. This round's preview is read-only. It can show removed text, reports binary changes without binary payloads and may be shortened. If there is no difference, the tab stays hidden. If the comparison fails after generating the combined patch, the desk reports it separately and the patch remains available.
 
 Only a retained patch from this relay can be used. A missing run, moved commit or failed replay stops the follow-up before Codex starts. Keep copies of any results you need.
 
@@ -108,6 +111,7 @@ The stop endpoint requires the same pairing key as other job requests. If `GET /
 - The desk fetches `GET /info`, then posts `brief`, `mode` and `base` to `POST /run`. Only patch mode accepts an optional `parent` run ID. No path, patch contents or CLI flags can be supplied by the page. One job runs at a time. The desk polls `GET /result/{id}` and retrieves raw patch bytes from `GET /patch/{id}`. `GET /latest` retrieves the latest run on request. Keep the relay and extension on the same version.
 - The relay holds the four most recent runs in memory, including any active run. Starting a fifth evicts the oldest. Each desk saves a recovery ID in tab session storage when available. Disconnect clears that tab's reference. Closing a tab does not cancel a task. Stop the relay to clear its in-memory results. Save patches and local edits separately.
 - On request, `GET /check/{id}` checks the retained patch for that run. It only accepts the run ID and returns that ID plus a short status. File contents, paths and Git diagnostics from the working tree stay off the page. A check does not start Codex.
+- A follow-up result may contain `round` with a UTF-8 text preview and a `shortened` flag. The relay takes at most 80,000 bytes and 1,600 lines for this preview. It is retained with that run and can be read by paired desks. Only the cumulative patch is downloadable or reusable.
 - [Codex exec](https://developers.openai.com/codex/noninteractive/) receives the brief via standard input and writes its last message to a temporary file. Review requests the read-only sandbox. Patch mode requests workspace-write. The relay does not load user config or enable full access. It removes the clone's remote and never applies a patch to your original checkout.
 - **Use trusted inputs.** A clone is a working copy, not a virtual machine. Codex can process committed content, including repository instructions, and send context to its provider. Never use a repository containing secrets. The CLI sandbox, filesystem permissions and host environment still matter. Keep the relay on a single-user machine.
 - The snapshot omits uncommitted changes, submodule contents, initialized LFS assets and build dependencies. Git ignores new ignored files. The CLI timeout is 15 minutes. Results are held in memory with limits of 16,000 brief characters, 128 KB of response and 4 MB of patch. The browser previews at most 80,000 characters and 1,600 lines.

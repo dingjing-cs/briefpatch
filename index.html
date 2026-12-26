@@ -62,6 +62,7 @@
           <div class="tabs" aria-label="Review output">
             <button id="replytab" data-zh="Codex 回复" aria-pressed="true">Codex reply</button>
             <button id="difftab" data-zh="代码改动" aria-pressed="false" disabled>Changes</button>
+            <button id="roundtab" data-zh="仅本轮" aria-pressed="false" hidden>This round</button>
             <span role="status" id="status">Ready</span>
           </div>
           <div id="patchnotice" role="status" hidden></div>
@@ -76,6 +77,8 @@
             <textarea id="reply" spellcheck="false"></textarea>
           </div>
           <pre id="diff" class="result" tabindex="0" aria-label="Patch preview" hidden></pre>
+          <div id="roundhint" hidden></div>
+          <pre id="round" class="result" tabindex="0" aria-label="This round" hidden></pre>
           <div id="preflight" hidden>
             <button id="check" class="link">Check against checkout</button>
             <span id="outcome" role="status"></span>

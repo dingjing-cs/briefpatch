@@ -45,6 +45,7 @@ function localize() {
     "希望 Codex 在这个临时副本中做什么？",
   );
   $("diff").setAttribute("aria-label", t("Patch preview", "补丁预览"));
+  $("round").setAttribute("aria-label", t("This round", "仅本轮"));
   update();
 }
 $("language").onclick = () => {
@@ -167,7 +168,8 @@ function update() {
     : t("Copy reply for Gemini", "复制回复给 Gemini");
   $("draft").disabled = $("copy").disabled || inserting;
   $("draft").hidden = $("draftnotice").hidden = !returnTarget || $("replybox").hidden;
-  $("download").disabled = $("difftab").disabled = !patch;
+  $("difftab").disabled = !patch;
+  $("download").disabled = !patch || !$("round").hidden;
   $("check").disabled = !patchId || running || checking;
   $("continue").hidden = !canContinue || !!parentId || $("diff").hidden;
   $("continue").disabled = running || inserting || checking;
@@ -182,12 +184,15 @@ function update() {
         : t("Send to Codex", "发送给 Codex");
 }
 
-function showDiff(on) {
-  $("replytab").setAttribute("aria-pressed", String(!on));
+function showDiff(on, round = false) {
+  $("replytab").setAttribute("aria-pressed", String(!on && !round));
   $("difftab").setAttribute("aria-pressed", String(on));
-  $("empty").hidden = on || !!$("reply").value;
-  $("replybox").hidden = on || !$("reply").value;
+  $("roundtab").setAttribute("aria-pressed", String(round));
+  $("empty").hidden = on || round || !!$("reply").value;
+  $("replybox").hidden = on || round || !$("reply").value;
   $("diff").hidden = !on;
+  $("roundhint").hidden = $("round").hidden = !round;
+  $("download").disabled = !patch || round;
   $("preflight").hidden = !on || !patchId;
   $("continue").hidden = !on || !canContinue || !!parentId;
   $("draft").hidden = $("draftnotice").hidden = !returnTarget || $("replybox").hidden;
@@ -208,12 +213,15 @@ function clearResult() {
   $("reply").value = "";
   label("meta", "", "");
   $("diff").replaceChildren();
+  $("roundtab").hidden = true;
+  $("round").replaceChildren();
+  label("roundhint", "", "");
   $("error").textContent = "";
   showDiff(false);
   update();
 }
 
-function preview(text) {
+function preview(text, target = "diff") {
   const frag = document.createDocumentFragment();
   for (const line of text.slice(0, 80000).split("\n").slice(0, 1600)) {
     const span = document.createElement("span");
@@ -223,7 +231,8 @@ function preview(text) {
     if (line.startsWith("@@")) span.className = "hunk";
     frag.append(span);
   }
-  $("diff").replaceChildren(frag);
+  $(target).replaceChildren(frag);
+  $(target).scrollTop = $(target).scrollLeft = 0;
 }
 
 async function watch(state, epoch) {
@@ -278,6 +287,10 @@ async function watch(state, epoch) {
     if (state.parent) {
       summary += " · based on " + state.parent.slice(0, 8);
       zh += " · 基于 " + state.parent.slice(0, 8);
+      if (state.round === null) {
+        summary += " · round comparison unavailable";
+        zh += " · 无法对比本轮修改";
+      }
     }
     if (state.patchBytes) {
       const data = await ask("/patch/" + id, null, true);
@@ -315,6 +328,26 @@ async function watch(state, epoch) {
         zh += " · 预览已截断";
       }
     }
+    if (state.parent && state.round?.text) {
+      const parent = state.parent.slice(0, 8);
+      $("roundtab").hidden = false;
+      preview(state.round.text, "round");
+      label(
+        "roundhint",
+        "Compared with " +
+          parent +
+          ". " +
+          (state.round.shortened ? "Preview shortened. " : "") +
+          (patch
+            ? "Use Changes to check and save the combined patch."
+            : "No combined patch to save."),
+        "与 " +
+          parent +
+          " 对比。" +
+          (state.round.shortened ? "预览已截断。" : "") +
+          (patch ? "请到「代码改动」检查并保存合并补丁。" : "没有可保存的合并补丁。"),
+      );
+    }
     $("reply").value = state.reply;
     label("meta", summary, zh);
     recoveryId = null;
@@ -326,6 +359,13 @@ async function watch(state, epoch) {
           "patchnotice",
           "The saved patch is identical to the previous one. Check the reply before treating the follow-up as complete.",
           "本轮补丁与上轮完全一致。请核对回复，确认是否执行了本轮修改。",
+        );
+      } else if (state.parent) {
+        label("status", "No net changes", "未保留改动");
+        label(
+          "patchnotice",
+          "The result matches the original commit. The earlier patch is no longer in this result.",
+          "结果已回到原提交。本轮没有保留上轮补丁的改动。",
         );
       } else {
         label("status", "No patch", "没有补丁");
@@ -668,6 +708,9 @@ $("draft").onclick = async () => {
   }
 };
 $("difftab").onclick = () => showDiff(true);
+$("roundtab").onclick = () => {
+  if (!$("roundtab").hidden) showDiff(false, true);
+};
 $("replytab").onclick = () => showDiff(false);
 $("check").onclick = async () => {
   if (!patchId || checking || running) return;
@@ -735,6 +778,7 @@ $("copy").onclick = async () => {
   }
 };
 $("download").onclick = () => {
+  if (!patch || !$("round").hidden) return;
   const url = URL.createObjectURL(patch);
   const link = document.createElement("a");
   link.href = url;

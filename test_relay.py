@@ -26,6 +26,7 @@ from runner import (
     git,
     git_head,
     prepare_demo,
+    round_preview,
     snapshot,
 )
 
@@ -38,13 +39,18 @@ assert '--ignore-user-config' in args and '--ephemeral' in args
 assert not subprocess.check_output(['git','remote'])
 assert not Path('uncommitted').exists()
 prompt, task = sys.stdin.buffer.read().decode('utf8').split('Reviewed task:\n')
-if task == 'extend':
+if task in ('extend','revert'):
     assert "git diff HEAD" in prompt
     assert Path('greet.py').read_bytes() == b'# updated\n'
     assert Path('a file.txt').read_bytes() == b'new\n'
     assert Path('data.bin').read_bytes() == b'\x00\xff'
     Path('a file.txt').unlink()
-    Path('greet.py').write_bytes(b'# updated again\n')
+    if task == 'revert':
+        Path('greet.py').write_bytes(subprocess.check_output(['git','show','HEAD:greet.py']))
+        Path('data.bin').unlink()
+        subprocess.check_call(['git','add','-A'])
+    else:
+        Path('greet.py').write_bytes(b'# updated again\n')
 else:
     assert Path('greet.py').read_bytes().startswith(b'def greeting')
 if task == 'fail':
@@ -55,7 +61,7 @@ if task in ['patch', 'unexpected']:
     Path('greet.py').write_bytes(b'# updated\n')
     Path('a file.txt').write_bytes(b'new\n')
     Path('data.bin').write_bytes(b'\x00\xff')
-if task in ('patch','extend'):
+if task in ('patch','extend','revert'):
     assert args[args.index('--sandbox')+1] == 'workspace-write'
 else:
     assert args[args.index('--sandbox')+1] == 'read-only'
@@ -160,6 +166,12 @@ class Snapshots(unittest.TestCase):
         second = execute(
             self.source, self.rev, "patch", "extend", self.cmd, prior=first
         )
+        step = second["round"]
+        self.assertFalse(step["shortened"])
+        self.assertIn("-new\n", step["text"])
+        self.assertIn("-# updated\n+# updated again", step["text"])
+        self.assertNotIn("data.bin", step["text"])
+        self.assertNotIn(b"a file.txt", second["patch"])
         other = self.root / "clean"
         snapshot(other, self.source, self.rev)
         git(other, "apply", "-", data=second["patch"])
@@ -169,6 +181,30 @@ class Snapshots(unittest.TestCase):
         self.assertEqual((self.source / "greet.py").read_bytes(), b"unsaved edits")
         self.assertEqual(git_head(self.source), self.rev)
         self.assertFalse((self.source / "data.bin").exists())
+
+    def test_followup_can_revert_everything_even_if_it_stages_changes(self):
+        first = self.run_task("patch", "patch")["patch"]
+        result = execute(
+            self.source, self.rev, "patch", "revert", self.cmd, prior=first
+        )
+        self.assertEqual(result["patch"], b"")
+        delta = result["round"]["text"]
+        self.assertIn("deleted file mode", delta)
+        self.assertIn("Binary files", delta)
+        self.assertNotIn("GIT binary patch", delta)
+        self.assertIn("+def greeting(name)", delta)
+        self.assertEqual((self.source / "greet.py").read_bytes(), b"unsaved edits")
+
+    def test_preview_is_bounded_by_lines_and_bytes(self):
+        sample = self.root / "long"
+        prepare_demo(sample)
+        tree = git(sample, "write-tree").decode().strip()
+        for content in (b"line\n" * 1800, b"abc" * 30000):
+            (sample / "greet.py").write_bytes(content)
+            result = round_preview(sample, tree)
+            self.assertTrue(result["shortened"])
+            self.assertLessEqual(len(result["text"].encode()), 80000)
+            self.assertLessEqual(len(result["text"].split("\n")), 1600)
 
     def test_bad_prior_or_wrong_mode_stops_before_cli(self):
         for mode, reason in (("review", "Only patch"), ("patch", "replayed")):
@@ -272,6 +308,10 @@ class Snapshots(unittest.TestCase):
         second = execute(None, "demo", "patch", DEMO_NEXT, prior=first["patch"])
         self.assertEqual(first["base"], "demo")
         self.assertEqual(second["base"], first["base"])
+        self.assertNotIn("round", first)
+        self.assertIn("a/test_greet.py", second["round"]["text"])
+        self.assertNotIn("a/greet.py", second["round"]["text"])
+        self.assertIn(b"a/greet.py", second["patch"])
         sample = self.root / "test"
         prepare_demo(sample)
         git(sample, "apply", "-", data=second["patch"])

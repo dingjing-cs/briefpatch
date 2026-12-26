@@ -48,8 +48,9 @@ select {margin-top:7px}
 #empty p {max-width:355px}
 #replybox {display:flex;flex-direction:column;gap:8px}
 pre,code {font-family:"Cascadia Mono",Consolas,monospace;font-size:14px}
-#diff {overflow:auto;margin:0;line-height:1.65;background:#f6f8fc;max-height:55vh}
-#diff span {display:block;width:max-content;min-width:100%;padding:0 10px;min-height:1.65em}
+#diff,#round {overflow:auto;margin:0;line-height:1.65;background:#f6f8fc;max-height:55vh}
+#diff span,#round span {display:block;width:max-content;min-width:100%;padding:0 10px;min-height:1.65em}
+#roundhint {color:#254285;background:#eef4ff;padding:10px 14px;margin-bottom:12px;font-size:14px;border-radius:6px}
 #preflight {margin-top:10px;background:var(--paper);padding:9px 12px;font-size:14px;color:var(--quiet);border-radius:6px}
 #check {margin-right:8px}
 #continue {margin-top:10px;align-self:flex-start}

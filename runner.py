@@ -12,6 +12,7 @@ from pathlib import Path
 TIMEOUT = 900
 MAX_PATCH = 4_000_000
 MAX_REPLY = 128_000
+MAX_PREVIEW = 80_000
 WINDOWS_SANDBOXES = ("mxc", "elevated", "unelevated")
 DEMO_BRIEF = (
     "Make greeting(name) trim surrounding spaces and greet blank names as Guest."
@@ -364,6 +365,29 @@ def changes(folder, base):
         return out.read()
 
 
+def round_preview(folder, before):
+    """Show what happened to the replayed tree. Never offer this as a patch."""
+    with tempfile.TemporaryFile() as out:
+        git(
+            folder,
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            before,
+            "--",
+            ".",
+            stdout=out,
+        )
+        out.seek(0)
+        raw = out.read(MAX_PREVIEW + 1)
+    lines = raw[:MAX_PREVIEW].split(b"\n")
+    return {
+        "text": b"\n".join(lines[:1600]).decode("utf-8", "replace"),
+        "shortened": len(raw) > MAX_PREVIEW or len(lines) > 1600,
+    }
+
+
 def execute(source, base, mode, brief, executable=None, *, prior=b"", stop=None):
     check_stop(stop)
     if prior and mode != "patch":
@@ -385,6 +409,9 @@ def execute(source, base, mode, brief, executable=None, *, prior=b"", stop=None)
             # preserves new files if a later edit changes .gitignore.
             try:
                 git(folder, "apply", "--index", "-", data=prior)
+                # Capture staged bytes before the model can change the index.
+                # This writes a tree object in the disposable clone only.
+                before = git(folder, "write-tree").decode("ascii").strip()
             except RunError:
                 raise RunError(
                     "Prior patch could not be replayed. No task ran."
@@ -415,8 +442,16 @@ def execute(source, base, mode, brief, executable=None, *, prior=b"", stop=None)
         if mode == "review" and patch:
             raise RunError("Unexpected edits during review. Snapshot discarded.")
         # The fixture commit is created anew on each run and its timestamp varies.
-        return {
+        result = {
             "reply": reply,
             "base": base if source is not None else "demo",
             "patch": patch,
         }
+        if prior:
+            try:
+                result["round"] = round_preview(folder, before)
+            except (RunError, OSError, subprocess.TimeoutExpired):
+                # Losing this optional view must not discard a valid combined patch.
+                result["round"] = None
+            check_stop(stop)
+        return result

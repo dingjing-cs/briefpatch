@@ -25,8 +25,13 @@ function element() {
     dataset: {},
     setAttribute() {},
     focus() {},
-    append() {},
-    replaceChildren() {},
+    children: [],
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    replaceChildren(...nodes) {
+      this.children = nodes;
+    },
     addEventListener(type, fn) {
       this["on" + type] = fn;
     },
@@ -518,6 +523,71 @@ test("Two-round demo restores the first task and does not offer a third", async 
   assert.equal(el.continue.hidden, true);
   assert.equal(el.brief.value, "Fix");
   assert.equal(el.draft.hidden, true);
+});
+
+test("This round only shows the difference and never changes the patch being saved", async () => {
+  const routes = {
+    "/run": {
+      ...result,
+      id: other,
+      parent: id,
+      round: { text: "-removed\n+this round", shortened: true },
+    },
+    ["/patch/" + other]: "combined",
+  };
+  const { el, insertions } = await open(routes);
+  await el.run.onclick();
+  assert.equal(el.roundtab.hidden, false);
+  el.reply.value = "my edit";
+  el.roundtab.onclick();
+  assert.equal(el.round.hidden, false);
+  assert.deepEqual(
+    el.round.children[0].children.map((s) => s.textContent),
+    ["-removed", "+this round"],
+  );
+  assert.equal(el.diff.hidden, true);
+  assert.equal(el.continue.hidden, true);
+  assert.equal(el.preflight.hidden, true);
+  assert.equal(el.download.disabled, true);
+  assert.match(el.roundhint.textContent, /shortened/);
+  el.language.onclick();
+  assert.equal(el.download.disabled, true);
+  assert.match(el.roundhint.textContent, /预览已截断/);
+  el.difftab.onclick();
+  assert.equal(el.round.hidden, true);
+  assert.equal(el.download.disabled, false);
+  assert.equal(el.diff.children[0].children[0].textContent, "combined");
+  assert.equal(el.continue.hidden, false);
+  assert.equal(el.reply.value, "my edit");
+  assert.deepEqual(insertions, []);
+  el.reset.onclick();
+  assert.equal(el.roundtab.hidden, false);
+  await el.disconnect.onclick();
+  assert.equal(el.roundtab.hidden, true);
+  assert.equal(el.round.children.length, 0);
+});
+
+test("Reverting a previous patch can be reviewed when the final patch is empty", async () => {
+  const { el, calls } = await open({
+    "/run": {
+      ...result,
+      parent: other,
+      patchBytes: 0,
+      round: { text: "-old fix", shortened: false },
+    },
+  });
+  await el.run.onclick();
+  assert.equal(el.status.textContent, "No net changes");
+  assert.match(el.patchnotice.textContent, /earlier patch/);
+  el.roundtab.onclick();
+  assert.equal(el.round.hidden, false);
+  assert.equal(el.download.disabled, true);
+  assert.equal(el.difftab.disabled, true);
+  assert.match(el.roundhint.textContent, /No combined patch/);
+  assert.equal(
+    calls.some((route) => route.startsWith("/patch/")),
+    false,
+  );
 });
 
 test("A completed message does not imply a new patch was created", async () => {
