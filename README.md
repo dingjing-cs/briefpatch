@@ -1,0 +1,78 @@
+# BriefPatch
+
+Send a selected Gemini plan to Codex, inspect a Git patch, and edit the reply before bringing it back to your chat. Works with a browser selection or text pasted from a desktop app.
+
+A fresh shallow clone of the current commit keeps the experiment separate from your working tree. Review is the default. Patch generation requires a switch on the local relay and a choice in the desk.
+
+[中文使用说明](GUIDE.zh-CN.md) · [How the runner works](runner.py) · [Protocol and limits](#protocol-and-limits)
+
+## Try the offline example
+
+You need Git and Python 3.9 or newer. No pip packages or model account are needed for the demo.
+
+```sh
+git clone https://github.com/dingjing-cs/briefpatch.git
+cd briefpatch
+python relay.py --demo
+```
+
+Open [the local desk](http://127.0.0.1:47291/), paste the pairing key from your terminal, and select **Run example → Changes**. The fixed demo edits a temporary Python function and generates a real patch with Git.
+
+```diff
+ def greeting(name):
+-    return "Hello, " + name
++    return "Hello, " + (name.strip() or "Guest")
+```
+
+Try **Review only** to see an answer without edits. Stop the relay with Ctrl+C before switching to a real project.
+
+## Work on a project
+
+Install the [Codex CLI](https://developers.openai.com/codex/cli/) and authenticate locally. Confirm that `codex exec --help` supports `--ignore-user-config`, `--ephemeral`, `--sandbox` and `--output-last-message`. A live run uses your Codex account or API quota. The relay needs the root directory of a trusted Git checkout with a commit.
+
+```sh
+python relay.py --repo "/path/to/project" --allow-patch
+```
+
+Omit `--allow-patch` to enforce review-only runs. If your system uses `python3`, substitute that command.
+
+1. In Gemini, ask for a plan and acceptance criteria. Paste the relevant part into the desk, or use the optional extension below.
+2. Verify the repository and revision displayed at the top. Remove anything you do not want sent to Codex. Choose **Review only** or **Generate a patch**, then **Send to Codex**.
+3. Inspect **Codex reply** and **Changes**. The reply is editable. **Copy reply for Gemini** copies just that text. Paste it into the conversation when ready. Nothing posts automatically.
+4. Save the patch if you want it. Inspect the full file, especially binary changes. From a clean checkout at the displayed revision, check it before applying.
+
+```sh
+git apply --stat /path/to/briefpatch.patch
+git apply --check /path/to/briefpatch.patch
+git apply /path/to/briefpatch.patch
+```
+
+The demo patch applies only to its sample. For a second real run, commit any changes you want the next snapshot to include, then reconnect. Each run starts fresh.
+
+## Optional Chrome extension
+
+In Chrome 109+ open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Pick this repository folder, which contains [manifest.json](manifest.json). Select text on `https://gemini.google.com/`, right-click, and choose **Review in BriefPatch**. The extension opens the desk with that selection. The toolbar icon opens a blank desk.
+
+The extension uses [context menus](https://developer.chrome.com/docs/extensions/reference/api/contextMenus) for selected text, [session storage](https://developer.chrome.com/docs/extensions/reference/api/storage) for pending drafts and the current key, and a loopback host permission for relay requests. The code talks only to port 47291. It does not read cookies or scrape the chat. Selection opens a draft. Only clicking the run button launches a task.
+
+## Protocol and limits
+
+- The Python server binds to IPv4 loopback. Its static files are public locally. API requests need the random pairing key as a bearer token. Do not port-forward this service or share the key. Restart to rotate it. Disconnect clears the key in the current page and extension session, but cannot revoke other open tabs.
+- The desk fetches `GET /info`, then posts a JSON object containing only `brief`, `mode` and `base` to `POST /run`. One job runs at a time. The desk polls `GET /latest` and retrieves raw patch bytes from `GET /patch/{id}`. All paired tabs share the latest result. Save edits and patches before the next run. Closing a tab does not cancel the task.
+- [Codex exec](https://developers.openai.com/codex/noninteractive/) receives the brief via standard input and writes its last message to a temporary file. Review requests the read-only sandbox. Patch mode requests workspace-write. The relay does not load user config or enable full access. It removes the clone's remote and never applies a patch to your original checkout.
+- **Use trusted inputs.** A clone is a working copy, not a virtual machine. Codex can process committed content, including repository instructions, and send context to its provider. Never use a repository containing secrets. The CLI sandbox, filesystem permissions and host environment still matter. Keep the relay on a single-user machine.
+- The snapshot omits uncommitted changes, submodule contents, initialized LFS assets and build dependencies. Git ignores new ignored files. The CLI timeout is 15 minutes. Results are held in memory with limits of 16,000 brief characters, 128 KB of response and 4 MB of patch. The browser previews at most 80,000 characters and 1,600 lines.
+- If pairing fails, check the terminal and use the new key after a restart. For a failed Codex process check `codex login status`, supported flags and sandbox availability. A custom provider set only in the user config will not be loaded.
+
+## Development
+
+```sh
+python -B -m unittest -v
+node --test test_selection.cjs
+```
+
+The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension event handlers against a fake Chrome API. Neither uses model quota. To check a live installation, start with a tiny repository and ask for one documented change. Confirm that the original working tree is untouched and that the downloaded patch passes `git apply --check`.
+
+Issues with a minimal reproduction are welcome. Include the OS and CLI versions and remove any keys, proprietary files and private conversations.
+
+MIT licensed. Independent project, unaffiliated with Google or OpenAI.

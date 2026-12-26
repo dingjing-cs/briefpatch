@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BriefPatch</title>
+  <link rel="icon" href="fold.svg">
+  <link rel="stylesheet" href="desk.css">
+  <script defer src="desk.js"></script>
+</head>
+<body>
+  <header>
+    <strong><img src="fold.svg" alt="">BriefPatch</strong>
+    <div id="repo">Local desk</div>
+    <button class="link" id="disconnect" hidden>Disconnect</button>
+  </header>
+  <main>
+    <form id="pair">
+      <h1>Connect your local desk</h1>
+      <p>Start the relay from the BriefPatch folder. Try a local demo with no model calls.</p>
+      <pre>python relay.py --demo</pre>
+      <label for="key">Pairing key from the terminal</label>
+      <div class="pairrow">
+        <input id="key" type="password" required autocomplete="off" spellcheck="false">
+        <button>Connect</button>
+      </div>
+      <p id="pairerror" role="alert"></p>
+      <p class="fine">Ready for your own project? Start the relay with <code>--repo PATH</code> instead. Only committed files from HEAD are used.</p>
+    </form>
+    <div id="desk" hidden>
+      <div id="notice" hidden>Local demo · This fixed example runs without Codex. No files in your project change.</div>
+      <div class="bench">
+        <section class="left">
+          <h2><label for="brief">Gemini brief</label></h2>
+          <p id="hint">Paste a plan or open a selection from Gemini. Edit it before sending.</p>
+          <textarea id="brief" spellcheck="false" placeholder="What should Codex do in this snapshot?" maxlength="16000"></textarea>
+          <aside><span id="count"></span><button id="reset" class="link">Clear</button></aside>
+          <div class="bottom">
+            <label for="mode">Run mode</label>
+            <select id="mode">
+              <option value="review">Review only</option>
+              <option id="patchmode" value="patch">Generate a patch</option>
+            </select>
+            <p id="privacy">Codex receives this text and can read committed files. Only use a trusted repository.</p>
+            <button id="run" disabled>Send to Codex</button>
+          </div>
+        </section>
+        <section class="right">
+          <div class="tabs" aria-label="Review output">
+            <button id="replytab" aria-pressed="true">Codex reply</button>
+            <button id="difftab" aria-pressed="false" disabled>Changes</button>
+            <span role="status" id="status">Ready</span>
+          </div>
+          <div class="result" id="empty">
+            <img src="fold.svg" alt="">
+            <h2>Review before sharing</h2>
+            <p>Check the answer, inspect any changes and copy only the text you want to bring back to Gemini.</p>
+          </div>
+          <div id="replybox" class="result" hidden>
+            <label for="reply">Editable response</label>
+            <textarea id="reply" spellcheck="false"></textarea>
+          </div>
+          <pre id="diff" class="result" tabindex="0" aria-label="Patch preview" hidden></pre>
+          <aside id="meta" aria-live="polite"></aside>
+          <div class="outputs">
+            <button class="secondary" id="download" disabled>Save patch</button>
+            <button id="copy" disabled>Copy reply for Gemini</button>
+          </div>
+        </section>
+      </div>
+      <p role="alert" id="error"></p>
+      <footer>Git snapshot only · The next run replaces the current result. Save what you need first.</footer>
+    </div>
+  </main>
+</body>
+</html>

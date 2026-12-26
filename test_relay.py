@@ -1,0 +1,216 @@
+"""Local integration suite. Uses a fake command line, never a model."""
+
+import http.client
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from relay import Desk, serve
+from runner import (
+    DEMO_BRIEF,
+    FIX,
+    SAMPLE,
+    RunError,
+    codex_command,
+    execute,
+    git,
+    git_head,
+    prepare_demo,
+    snapshot,
+)
+
+FAKE_CLI = r"""
+from pathlib import Path
+import sys,subprocess
+args = sys.argv[1:]
+assert args[0] == 'exec' and args[-1] == '-'
+assert '--ignore-user-config' in args and '--ephemeral' in args
+assert not subprocess.check_output(['git','remote'])
+assert Path('greet.py').read_bytes().startswith(b'def greeting')
+assert not Path('uncommitted').exists()
+task = sys.stdin.buffer.read().decode('utf8').split('Reviewed task:\n')[1]
+if task == 'fail':
+    sys.exit(13)
+if task == 'missing':
+    sys.exit()
+if task in ['patch', 'unexpected']:
+    Path('greet.py').write_bytes(b'# updated\n')
+    Path('a file.txt').write_bytes(b'new\n')
+    Path('data.bin').write_bytes(b'\x00\xff')
+if task == 'patch':
+    assert args[args.index('--sandbox')+1] == 'workspace-write'
+else:
+    assert args[args.index('--sandbox')+1] == 'read-only'
+Path(args[args.index('--output-last-message')+1]).write_text(task, encoding='utf8')
+"""
+
+
+class Snapshots(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "repo with spaces"
+        prepare_demo(self.source)
+        self.rev = git_head(self.source)
+        fake = self.root / "test executable.py"
+        fake.write_text(FAKE_CLI, encoding="utf8")
+        self.cmd = [sys.executable, str(fake)]
+        (self.source / "uncommitted").write_bytes(b"private")
+        (self.source / "greet.py").write_bytes(b"unsaved edits")
+
+    def run_task(self, text, mode="review"):
+        return execute(self.source, self.rev, mode, text, self.cmd)
+
+    def test_input_is_data(self):
+        text = "你好 $HOME && echo 'ok' | ;\n- second line"
+        result = self.run_task(text)
+        self.assertEqual(result["reply"], text)
+        self.assertEqual(result["patch"], b"")
+
+    def test_patch_roundtrip(self):
+        result = self.run_task("patch", "patch")
+        other = self.root / "clean"
+        snapshot(other, self.source, self.rev)
+        patch = self.root / "review.patch"
+        patch.write_bytes(result["patch"])
+        git(other, "apply", "--check", str(patch))
+        git(other, "apply", str(patch))
+        self.assertEqual((other / "data.bin").read_bytes(), b"\x00\xff")
+        self.assertEqual((other / "a file.txt").read_bytes(), b"new\n")
+        self.assertEqual((self.source / "greet.py").read_bytes(), b"unsaved edits")
+        self.assertEqual(git_head(self.source), self.rev)
+
+    def test_reject_moved_head(self):
+        git(
+            self.source,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "moved",
+        )
+        with self.assertRaisesRegex(RunError, "HEAD moved"):
+            self.run_task("review")
+
+    def test_fail_closed(self):
+        for text, reason in [
+            ("unexpected", "Unexpected"),
+            ("fail", "status 13"),
+            ("missing", "final message"),
+        ]:
+            with self.subTest(text=text), self.assertRaisesRegex(RunError, reason):
+                self.run_task(text)
+        with self.assertRaises(RunError):
+            codex_command(["codex"], "full", self.root / "output")
+
+    def test_demo(self):
+        sample = self.root / "test"
+        prepare_demo(sample)
+        result = execute(None, "demo", "patch", DEMO_BRIEF)
+        patch = self.root / "demo.patch"
+        patch.write_bytes(result["patch"])
+        self.assertEqual((sample / "greet.py").read_text(), SAMPLE)
+        git(sample, "apply", str(patch))
+        self.assertEqual((sample / "greet.py").read_text(), FIX)
+        with self.assertRaises(RunError):
+            execute(None, "demo", "patch", "arbitrary task")
+
+
+class HTTP(unittest.TestCase):
+    def setUp(self):
+        self.desk = Desk(None)
+        self.server = serve(self.desk, 0)
+        threading.Thread(
+            target=self.server.serve_forever, args=(0.01,), daemon=True
+        ).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.valid = dict(brief=DEMO_BRIEF, base="demo", mode="patch")
+
+    def request(self, path, data=None, **headers):
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_port, timeout=5
+        )
+        opts = {
+            "Authorization": "Bearer " + self.desk.key,
+            "Content-Type": "application/json",
+        }
+        opts.update(headers)
+        body = json.dumps(data).encode() if data is not None else None
+        conn.request("POST" if body else "GET", path, body=body, headers=opts)
+        res = conn.getresponse()
+        content = res.read()
+        conn.close()
+        return res.status, content
+
+    def test_static_allowlist(self):
+        for path in ("/", "/desk.js", "/desk.css", "/fold.svg"):
+            code, body = self.request(path, Authorization="")
+            self.assertEqual(code, 200)
+            self.assertNotIn(self.desk.key.encode(), body)
+        for path in ["/.git/config", "/runner.py", "/../index.html"]:
+            self.assertEqual(self.request(path)[0], 404)
+
+    def test_authorization(self):
+        self.assertEqual(self.request("/latest", Authorization="")[0], 401)
+        self.assertEqual(
+            self.request("/run", self.valid, Origin="https://example.org")[0], 403
+        )
+        self.assertEqual(self.request("/info", Host="example.org")[0], 403)
+        self.assertEqual(
+            self.request("/info", Origin="chrome-extension://" + "a" * 32)[0], 200
+        )
+        self.assertEqual(
+            self.request("/run", self.valid, **{"Content-Type": "text/plain"})[0], 415
+        )
+
+    def test_server_guards(self):
+        for override, status in [
+            ({"brief": " "}, 400),
+            ({"brief": "a" * 16001}, 400),
+            ({"mode": "full"}, 403),
+            ({"base": "old"}, 409),
+            ({"path": ".."}, 400),
+            ({"brief": "\0"}, 400),
+        ]:
+            self.assertEqual(
+                self.request("/run", {**self.valid, **override})[0], status
+            )
+        self.desk.allow_patch = False
+        self.assertEqual(self.request("/run", self.valid)[0], 403)
+
+    def test_one_job(self):
+        stop = threading.Event()
+
+        def wait(*args):
+            stop.wait(timeout=5)
+            return dict(reply="finished", patch=b"mock patch", base="test")
+
+        self.desk.executor = wait
+        try:
+            code, content = self.request("/run", self.valid)
+            self.assertEqual(code, 202)
+            self.assertEqual(self.request("/run", self.valid)[0], 409)
+            self.assertNotIn(b"brief", self.request("/latest")[1])
+        finally:
+            stop.set()
+        for _ in range(100):
+            if json.loads(self.request("/latest")[1])["status"] == "done":
+                break
+            time.sleep(0.01)
+        self.assertEqual(
+            self.request("/patch/" + json.loads(content)["id"]), (200, b"mock patch")
+        )
+        self.assertEqual(self.request("/patch/previous")[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

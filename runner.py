@@ -1,0 +1,248 @@
+"""Run one reviewed brief in a fresh, local snapshot. No web-facing paths or flags."""
+
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+from pathlib import Path
+
+TIMEOUT = 900
+MAX_PATCH = 4_000_000
+MAX_REPLY = 128_000
+DEMO_BRIEF = (
+    "Make greeting(name) trim surrounding spaces and greet blank names as Guest."
+)
+SAMPLE = 'def greeting(name):\n    return "Hello, " + name\n'
+FIX = 'def greeting(name):\n    return "Hello, " + (name.strip() or "Guest")\n'
+
+
+class RunError(Exception):
+    pass
+
+
+def git(folder, *args, stdout=subprocess.PIPE):
+    # Inherited repository overrides could redirect an operation to the user's index.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(
+        GIT_TERMINAL_PROMPT="0",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_NO_REPLACE_OBJECTS="1",
+    )
+    result = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=" + os.devnull,
+            *args,
+        ],
+        cwd=folder,
+        stdin=subprocess.DEVNULL,
+        env=env,
+        stdout=stdout,
+        stderr=subprocess.PIPE,
+        timeout=120,
+        check=False,
+    )
+    if result.returncode:
+        raise RunError("Git failed. " + result.stderr.decode("utf-8", "replace")[-650:])
+    return result.stdout
+
+
+def git_head(folder):
+    return git(folder, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+
+
+def codex_command(executable, mode, output):
+    if mode not in {"review", "patch"}:
+        raise RunError("Unsupported run mode")
+    sandbox = "read-only" if mode == "review" else "workspace-write"
+    return [
+        *executable,
+        "exec",
+        "--ignore-user-config",
+        "--ephemeral",
+        "--sandbox",
+        sandbox,
+        "--output-last-message",
+        str(output),
+        "-",
+    ]
+
+
+def installed_codex():
+    # Batch launchers would cause a shell to parse arguments on Windows.
+    path = shutil.which("codex.exe" if os.name == "nt" else "codex")
+    if path:
+        return [str(Path(path).absolute())]
+    if os.name == "nt":
+        shim = shutil.which("codex.cmd")
+        node = shutil.which("node.exe")
+        if shim and node:
+            cli = Path(shim).parent / "node_modules/@openai/codex/bin/codex.js"
+            if cli.is_file():
+                return [node, str(cli.resolve())]
+    raise RunError("Install the official Codex CLI and make it available on PATH.")
+
+
+def run_cli(executable, checkout, mode, brief):
+    prompt = (
+        "Work in this temporary Git snapshot. "
+        + (
+            "Review only. Do not modify files. "
+            if mode == "review"
+            else "Make the requested edits and run relevant local checks. "
+        )
+        + "Do not commit, push, change Git settings, contact other services, "
+        "read secrets or access files outside this snapshot. "
+        "Summarize what you verified, tests and remaining issues, without secrets.\n\n"
+        "Reviewed task:\n" + brief
+    )
+    output = checkout.parent / "reply.txt"
+    env_names = (
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "USERPROFILE",
+        "HOME",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PATHEXT",
+        "COMSPEC",
+        "LANG",
+        "LC_ALL",
+        "CODEX_HOME",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+    )
+    env = {name: os.environ[name] for name in env_names if name in os.environ}
+    proc = subprocess.Popen(
+        codex_command(executable, mode, output),
+        cwd=checkout,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=os.name != "nt",
+    )
+    try:
+        proc.communicate(prompt.encode("utf-8"), timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+            )
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        proc.kill()
+        proc.wait()
+        raise RunError("Codex exceeded its 15 minute time limit.") from None
+    if proc.returncode:
+        raise RunError(
+            f"Codex exited with status {proc.returncode}. "
+            "Check codex login status, CLI flags and sandbox support."
+        )
+    if output.is_symlink() or not output.is_file() or output.stat().st_size > MAX_REPLY:
+        raise RunError("No valid final message. Limit is 128 KB.")
+    return output.read_text(encoding="utf-8").strip()
+
+
+def prepare_demo(folder):
+    folder.mkdir()
+    git(folder, "init", "-q")
+    (folder / "greet.py").write_bytes(SAMPLE.encode())
+    git(folder, "add", "greet.py")
+    git(
+        folder,
+        "-c",
+        "user.name=Demo",
+        "-c",
+        "user.email=demo@example.invalid",
+        "commit",
+        "-qm",
+        "Starter",
+    )
+
+
+def snapshot(folder, source, base):
+    # A local file transport, with no shared refs or hard links. No upstream is kept.
+    git(
+        folder.parent,
+        "-c",
+        "protocol.file.allow=always",
+        "clone",
+        "--no-local",
+        "--no-checkout",
+        "--single-branch",
+        "--depth=1",
+        "--no-tags",
+        "--",
+        str(source),
+        str(folder),
+    )
+    if git_head(folder) != base:
+        raise RunError("HEAD moved. Reload the desk before reviewing the next run.")
+    git(folder, "remote", "remove", "origin")
+    git(folder, "checkout", "-q", "--detach", base)
+
+
+def changes(folder, base):
+    # Intent-to-add includes untracked, non-ignored files, without staging contents.
+    git(folder, "add", "-N", "--", ".")
+    with tempfile.TemporaryFile() as out:
+        git(
+            folder,
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--binary",
+            base,
+            "--",
+            ".",
+            stdout=out,
+        )
+        if out.tell() > MAX_PATCH:
+            raise RunError("Patch exceeds 4 MB. Narrow the brief and retry.")
+        out.seek(0)
+        return out.read()
+
+
+def execute(source, base, mode, brief, executable=None):
+    with tempfile.TemporaryDirectory(prefix="briefpatch-") as root:
+        folder = Path(root) / "snapshot"
+        if source is None:
+            if brief != DEMO_BRIEF:
+                raise RunError(
+                    "Demo uses one fixed example. Restore the example brief."
+                )
+            prepare_demo(folder)
+            base = git_head(folder)
+            if mode == "patch":
+                (folder / "greet.py").write_bytes(FIX.encode())
+                reply = "Demo · Updated greeting() in greet.py. Names are trimmed and empty input becomes Guest. Review the patch before applying it."
+            else:
+                reply = "Demo · greeting() uses the raw name. Blank input produces an empty greeting. Trim the name and fall back to Guest."
+        else:
+            snapshot(folder, source, base)
+            reply = run_cli(executable or installed_codex(), folder, mode, brief)
+        patch = changes(folder, base)
+        if mode == "review" and patch:
+            raise RunError("Unexpected edits during review. Snapshot discarded.")
+        return {"reply": reply, "base": base, "patch": patch}
