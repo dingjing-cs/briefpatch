@@ -213,6 +213,35 @@ class HTTP(unittest.TestCase):
         )
         self.assertEqual(self.request("/patch/previous")[0], 404)
 
+    def test_paused_tabs_get_the_matching_reply_and_patch(self):
+        def echo(_source, _base, _mode, text):
+            return {"reply": text.upper(), "patch": text.encode(), "base": "demo"}
+
+        self.desk.executor = echo
+        jobs = []
+        for i in range(5):
+            code, response = self.request("/run", {**self.valid, "brief": f"edit-{i}"})
+            self.assertEqual(code, 202)
+            job = json.loads(response)["id"]
+            jobs.append(job)
+            for _ in range(100):
+                code, res = self.request("/result/" + job)
+                self.assertEqual(code, 200)
+                if json.loads(res)["status"] == "done":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("worker did not complete")
+        self.assertEqual(json.loads(self.request("/latest")[1])["id"], jobs[-1])
+        for i, job in enumerate(jobs[1:], 1):
+            state = json.loads(self.request("/result/" + job)[1])
+            self.assertEqual(state["reply"], f"EDIT-{i}")
+            self.assertEqual(self.request("/patch/" + job), (200, f"edit-{i}".encode()))
+            self.assertNotIn("brief", state)
+        for prefix in ("/result/", "/patch/"):
+            self.assertEqual(self.request(prefix + jobs[0])[0], 404)
+            self.assertEqual(self.request(prefix + jobs[1], Authorization="")[0], 401)
+
 
 if __name__ == "__main__":
     unittest.main()

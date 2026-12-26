@@ -56,6 +56,7 @@
             <img src="fold.svg" alt="">
             <h2>Review before sharing</h2>
             <p>Check the answer, inspect any changes and copy only the text you want to bring back to Gemini.</p>
+            <button class="link" id="recover" hidden>Load last run</button>
           </div>
           <div id="replybox" class="result" hidden>
             <label for="reply">Editable response</label>
@@ -72,7 +73,7 @@
         </section>
       </div>
       <p role="alert" id="error"></p>
-      <footer>Git snapshot only · The next run replaces the current result. Save what you need first.</footer>
+      <footer>Runs use committed files only. This relay holds the last four runs in memory. Save edits before starting over.</footer>
     </div>
   </main>
 </body>

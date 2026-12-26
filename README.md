@@ -61,10 +61,17 @@ This is experimental. It checks the original tab and full URL, then looks for on
 
 The extension uses [context menus](https://developer.chrome.com/docs/extensions/reference/api/contextMenus) for selected text, [session storage](https://developer.chrome.com/docs/extensions/reference/api/storage) for the pending selection, tab reference and current key, and a loopback host permission for relay requests to port 47291. The context menu grants temporary [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) access. Only the confirmed return step uses [scripting](https://developer.chrome.com/docs/extensions/reference/api/scripting) to run [the editor helper](draft.js) once. No permanent Gemini host permission, transcript watcher or cookie access is needed.
 
+## Recover interrupted work
+
+If polling stops after the relay accepts a job, click **Recover this tab’s run**. Recovery only reads the saved result. It will not start Codex again. A fresh desk can also **Load latest run from this relay**. Check the run ID, mode and commit before using any output. Replies you edited locally cannot be restored from the relay.
+
+Each paired tab can read results on that relay. A new Gemini selection does not load an unrelated response. Recovered results support copying and downloading only. If a submission was interrupted before a run ID appeared, check the latest result in a fresh desk before submitting again.
+
 ## Protocol and limits
 
 - The Python server binds to IPv4 loopback. Its static files are public locally. API requests need the random pairing key as a bearer token. Do not port-forward this service or share the key. Restart to rotate it. Disconnect clears the key in the current page and extension session, but cannot revoke other open tabs.
-- The desk fetches `GET /info`, then posts a JSON object containing only `brief`, `mode` and `base` to `POST /run`. One job runs at a time. The desk polls `GET /latest` and retrieves raw patch bytes from `GET /patch/{id}`. All paired tabs share the latest result. Save edits and patches before the next run. Closing a tab does not cancel the task.
+- The desk fetches `GET /info`, then posts a JSON object containing only `brief`, `mode` and `base` to `POST /run`. One job runs at a time. The desk polls `GET /result/{id}` and retrieves raw patch bytes from `GET /patch/{id}`. `GET /latest` retrieves the latest run on request. Keep the relay and extension on the same version.
+- The relay holds the four most recent runs in memory, including any active run. Starting a fifth evicts the oldest. Each desk saves a recovery ID in tab session storage when available. Disconnect clears that tab's reference. Closing a tab does not cancel a task. Stop the relay to clear its in-memory results. Save patches and local edits separately.
 - [Codex exec](https://developers.openai.com/codex/noninteractive/) receives the brief via standard input and writes its last message to a temporary file. Review requests the read-only sandbox. Patch mode requests workspace-write. The relay does not load user config or enable full access. It removes the clone's remote and never applies a patch to your original checkout.
 - **Use trusted inputs.** A clone is a working copy, not a virtual machine. Codex can process committed content, including repository instructions, and send context to its provider. Never use a repository containing secrets. The CLI sandbox, filesystem permissions and host environment still matter. Keep the relay on a single-user machine.
 - The snapshot omits uncommitted changes, submodule contents, initialized LFS assets and build dependencies. Git ignores new ignored files. The CLI timeout is 15 minutes. Results are held in memory with limits of 16,000 brief characters, 128 KB of response and 4 MB of patch. The browser previews at most 80,000 characters and 1,600 lines.
@@ -74,10 +81,10 @@ The extension uses [context menus](https://developer.chrome.com/docs/extensions/
 
 ```sh
 python -B -m unittest -v
-node --test test_selection.cjs
+node --test test_selection.cjs test_desk.cjs
 ```
 
-The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension against a fake Chrome API and simulated editors. It cannot check the current Gemini layout.
+The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension against a fake Chrome API and simulated editors. It also covers interrupted polling, mismatched IDs and late replies after disconnect. It cannot check the current Gemini layout.
 
 With Codex installed, run `python -B smoke_cli.py` for a separate compatibility check. It sends both modes through the installed CLI with an empty temporary home and a loopback Responses fixture. It checks prompt transport and UTF-8 replies without asking a model to edit files. For a live test, start with a tiny repository and ask for one documented change. Confirm that the original working tree is untouched and that the downloaded patch passes `git apply --check`.
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from runner import DEMO_BRIEF, RunError, execute, git_head, installed_codex
 
 PORT = 47291
+RETAINED_RUNS = 4
 FILES = {
     "/": ("index.html", "text/html"),
     "/desk.css": ("desk.css", "text/css"),
@@ -31,6 +32,7 @@ class Desk:
         self.executor = executor
         self.state = {"status": "idle"}
         self.patch = b""
+        self.previous = {}
 
     def info(self):
         source = self.source
@@ -40,7 +42,15 @@ class Desk:
             "demo": source is None,
             "example": DEMO_BRIEF if source is None else "",
             "allowPatch": self.allow_patch,
+            "hasResult": "id" in self.state,
         }
+
+    def result(self, job=None):
+        """Give a paused tab its own result, even after a later run starts."""
+        with self.lock:
+            if job is None or self.state.get("id") == job:
+                return dict(self.state), self.patch
+            return self.previous.get(job, (None, b""))
 
     def start(self, data):
         if not isinstance(data, dict) or set(data) != {"brief", "mode", "base"}:
@@ -65,7 +75,11 @@ class Desk:
                 return 409, {
                     "error": "The revision changed. Refresh and check the new revision."
                 }
-            job = secrets.token_hex(8)
+            if "id" in self.state:
+                self.previous[self.state["id"]] = (self.state, self.patch)
+                if len(self.previous) >= RETAINED_RUNS:
+                    del self.previous[next(iter(self.previous))]
+            job = secrets.token_hex(16)
             self.patch = b""
             self.state = {"id": job, "status": "running", "mode": mode, "base": base}
             threading.Thread(
@@ -142,13 +156,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET":
             if self.path == "/info":
                 return self.send(200, desk.info())
-            with desk.lock:
-                state = dict(desk.state)
-                patch = desk.patch
             if self.path == "/latest":
-                return self.send(200, state)
-            if state.get("id") and self.path == "/patch/" + state["id"] and patch:
-                return self.send(200, patch, "text/plain")
+                return self.send(200, desk.result()[0])
+            match = re.fullmatch(r"/(result|patch)/([0-9a-f]{32})", self.path)
+            if match:
+                kind, job = match.groups()
+                state, patch = desk.result(job)
+                if state and kind == "result":
+                    return self.send(200, state)
+                if patch and kind == "patch":
+                    return self.send(200, patch, "text/plain")
         if self.command == "POST" and self.path == "/run":
             if self.headers.get_content_type() != "application/json":
                 return self.send(415, {"error": "JSON required."})
@@ -160,7 +177,10 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, RecursionError):
                 return self.send(400, {"error": "Invalid JSON."})
             return self.send(*desk.start(data))
-        return self.send(404, {"error": "No matching result. Check the latest run."})
+        return self.send(
+            404,
+            {"error": "Result unavailable. The relay keeps the four most recent runs."},
+        )
 
     def do_GET(self):
         try:

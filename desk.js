@@ -11,6 +11,25 @@ let pendingSelection = "";
 let selectionSource = null;
 let returnTarget = null;
 let inserting = false;
+let recoveryId = null;
+
+function rememberJob(id) {
+  // Only keep a reference in this tab. Never persist the brief or reply.
+  try {
+    if (id) sessionStorage.setItem("briefpatch-run", id);
+    else sessionStorage.removeItem("briefpatch-run");
+  } catch {
+    // In-memory polling still works in browsers with storage disabled.
+  }
+}
+
+function savedJob() {
+  try {
+    const id = sessionStorage.getItem("briefpatch-run");
+    if (/^[a-f0-9]{32}$/.test(id)) return id;
+  } catch {}
+  return null;
+}
 
 async function ask(path, body, raw = false) {
   const opts = {
@@ -31,17 +50,27 @@ async function ask(path, body, raw = false) {
   } catch {
     throw new Error("Cannot reach the local relay. Check the terminal and reconnect.");
   }
-  if (!res.ok) throw new Error((await res.json()).error || "Relay request failed.");
+  if (!res.ok) {
+    const err = new Error((await res.json()).error || "Relay request failed.");
+    err.status = res.status;
+    throw err;
+  }
   return raw ? res.blob() : res.json();
 }
 
 function update() {
   const length = $("brief").value.length;
   $("count").textContent = length.toLocaleString() + " / 16,000";
-  $("run").disabled = running || !$("brief").value.trim() || length > 16000;
+  $("run").disabled = running || inserting || !$("brief").value.trim() || length > 16000;
   $("mode").disabled = running;
   $("brief").readOnly = running || !!info?.demo;
-  $("reset").disabled = running;
+  $("reset").disabled = running || inserting;
+  $("disconnect").disabled = inserting;
+  $("reply").readOnly = running || inserting;
+  $("recover").hidden = running || !(recoveryId || (info?.hasResult && !selectionSource));
+  $("recover").textContent = recoveryId
+    ? "Recover this tab’s run · " + recoveryId.slice(0, 8)
+    : "Load latest run from this relay";
   $("copy").disabled = running || !$("reply").value.trim();
   $("copy").textContent = returnTarget ? "Copy reply" : "Copy reply for Gemini";
   $("draft").disabled = $("copy").disabled || inserting;
@@ -92,24 +121,29 @@ async function watch(state, epoch) {
     update();
     await new Promise((resolve) => setTimeout(resolve, 1100));
     if (epoch !== generation) return;
-    state = await ask("/latest");
+    state = await ask("/result/" + id);
     if (epoch !== generation) return;
-    if (id !== state.id) throw new Error("Another run replaced this result. Reconnect to see it.");
+    if (id !== state.id) throw new Error("Relay returned an unexpected run. Reconnect and retry.");
   }
-  if (state.status === "failed") throw new Error(state.error);
+  if (state.status === "failed") {
+    recoveryId = null;
+    rememberJob(null);
+    throw new Error(state.error);
+  }
   if (state.status === "done") {
-    $("reply").value = state.reply;
-    $("meta").textContent = "Latest run · " + state.mode + " · " + state.base.slice(0, 10);
+    let summary = "Run " + id.slice(0, 8) + " · " + state.mode + " · " + state.base.slice(0, 10);
     if (state.patchBytes) {
       const data = await ask("/patch/" + id, null, true);
       const text = await data.text();
       if (epoch !== generation) return;
       patch = data;
       preview(text);
-      $("meta").textContent += " · " + patch.size.toLocaleString() + " bytes";
-      if (text.length > 80000 || text.split("\n").length > 1600)
-        $("meta").textContent += " · preview shortened";
+      summary += " · " + patch.size.toLocaleString() + " bytes";
+      if (text.length > 80000 || text.split("\n").length > 1600) summary += " · preview shortened";
     }
+    $("reply").value = state.reply;
+    $("meta").textContent = summary;
+    recoveryId = null;
     $("status").textContent = "Complete";
     showDiff(false);
   } else {
@@ -117,20 +151,31 @@ async function watch(state, epoch) {
   }
 }
 
-async function withRun(action, source = null) {
+async function withRun(action, source = null, expectedId = null) {
   const epoch = generation;
   running = true;
   update();
   try {
     const result = await action();
-    if (epoch === generation) await watch(result, epoch);
-    if (epoch === generation && source && $("reply").value) {
+    if (epoch !== generation) return;
+    if (expectedId && expectedId !== result.id)
+      throw new Error("Unexpected result. Check the relay.");
+    // Preserve the displayed reply and edits until the server accepts the new job.
+    clearResult();
+    recoveryId = result.id || null;
+    rememberJob(recoveryId);
+    await watch(result, epoch);
+    if (epoch === generation && source && $("reply").value && result.id) {
       returnTarget = source;
       $("draftnotice").textContent =
         "Insert draft shares the editable reply with the original Gemini chat. Review it here first. You still press Send in Gemini.";
     }
   } catch (err) {
     if (epoch !== generation) return;
+    if (err.status === 404) {
+      recoveryId = null;
+      rememberJob(null);
+    }
     $("status").textContent = "Check relay";
     $("error").textContent = err.message;
     showDiff(false);
@@ -167,10 +212,11 @@ async function pair(key) {
     $("hint").textContent = info.demo
       ? "A short sample plan for a two-line Python function."
       : "Edit your selection or paste a plan before sending.";
+    recoveryId = !fromSelection && info.hasResult ? savedJob() : null;
+    if (!recoveryId) rememberJob(null);
+    if (fromSelection) info.hasResult = false;
     clearResult();
-    // Keep an unrelated answer out of the desk opened for this selection.
-    if (fromSelection) $("status").textContent = "Ready";
-    else await withRun(() => ask("/latest"));
+    $("status").textContent = "Ready";
   } catch (err) {
     token = "";
     $("pairerror").textContent = err.message;
@@ -190,6 +236,8 @@ $("disconnect").onclick = async () => {
   token = "";
   info = null;
   selectionSource = null;
+  recoveryId = null;
+  rememberJob(null);
   $("repo").textContent = "Local desk";
   $("brief").value = "";
   clearResult();
@@ -205,16 +253,23 @@ $("reset").onclick = () => {
   $("brief").focus();
 };
 $("brief").oninput = $("reply").oninput = update;
+$("recover").onclick = () => {
+  if (running || !info || $("recover").hidden) return;
+  const id = recoveryId;
+  // Recovery is for reading and downloading. It never re-enables tab insertion.
+  return withRun(() => ask(id ? "/result/" + id : "/latest"), null, id);
+};
 $("run").onclick = () => {
-  if (running) return;
+  if (running || inserting || $("run").disabled) return;
   if (
-    ($("reply").value || patch) &&
-    !confirm("Replace the latest result? Save any patch or edits first.")
+    ($("reply").value || patch || recoveryId) &&
+    !confirm(
+      "Start a new run? Save the current patch or edits first. This will replace the result in this tab.",
+    )
   )
     return;
-  clearResult();
   const data = { brief: $("brief").value, mode: $("mode").value, base: info.base };
-  withRun(() => ask("/run", data), info.demo ? null : selectionSource);
+  return withRun(() => ask("/run", data), info.demo ? null : selectionSource);
 };
 $("draft").onclick = async () => {
   if (!extension || !returnTarget || inserting || running || $("replybox").hidden) return;
