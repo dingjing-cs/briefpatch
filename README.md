@@ -97,6 +97,8 @@ After a run started from a selection in an existing Gemini thread, edit the repl
 
 This is experimental. It checks the original tab and full URL, then looks for one visible, empty editor. It stops if you switched threads, started typing, or the page layout is unfamiliar. Use **Copy reply** for manual paste if needed. Check the editor first if insertion could not be verified. New chats, pasted tasks, restored results and the demo support copy only.
 
+The helper checks the editor again after focusing it. Multiple blank paragraphs count as an existing draft. Hidden or disabled fields and replies above a textarea's character limit also stop insertion. If the page replaces the field or changes the text during insertion, the helper asks you to inspect the page. It never retries. A page can still change later.
+
 The extension uses [context menus](https://developer.chrome.com/docs/extensions/reference/api/contextMenus) for selected text, [session storage](https://developer.chrome.com/docs/extensions/reference/api/storage) for the pending selection, tab reference and current key, and a loopback host permission for relay requests to port 47291. The context menu grants temporary [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) access. Only the confirmed return step uses [scripting](https://developer.chrome.com/docs/extensions/reference/api/scripting) to run [the editor helper](draft.js) once. No permanent Gemini host permission, transcript watcher or cookie access is needed.
 
 ## Stop a run
@@ -157,6 +159,19 @@ node --test test_selection.cjs test_desk.cjs
 The Python suite runs real temporary Git operations and a stand-in CLI. The optional Node 20+ suite checks the extension against a fake Chrome API and simulated editors. It also covers two waiting desks, competing selections, expiry, interrupted polling, mismatched IDs and late replies after disconnect. It cannot check the current Gemini layout.
 
 For a live test, start with a tiny repository and ask for one documented change. Confirm that the original working tree is untouched and that the downloaded patch passes `git apply --check`.
+
+### Try the editor checks in Chrome
+
+[The optional lab](editor_lab.py) runs the draft helper inside a local test page. It uses real textareas and [Quill](https://quilljs.com/docs/quickstart) with a simulated conversation URL. No Gemini login, extension or Codex account is needed. Use a fresh directory outside this repository for the test dependency.
+
+```sh
+npm install --prefix ../briefpatch-editor-check --ignore-scripts --no-save --no-audit --no-fund quill@2.0.3
+python -B editor_lab.py ../briefpatch-editor-check/node_modules/quill/dist
+```
+
+Open the printed loopback URL. Keep the tab visible while the editor cycles through [40 fixtures](test_editors.js). Look for **40 / 40** and **submissions 0**. Stop the lab with Ctrl+C. Quill is only a test dependency. The extension itself bundles no editor.
+
+The examples include indented code, empty paragraphs, a field that disappears during input, and a page that adds another editor on focus. The lab waits two animation frames and compares editor values, treating CRLF as LF and nonbreaking spaces as spaces. A **check** result means one write was attempted but the page changed. A passing case verifies that the helper reported uncertainty. These checks do not exercise Gemini's current DOM, Chrome extension permissions or server-side draft storage.
 
 Issues with a minimal reproduction are welcome. Include the OS and CLI versions and remove any keys, proprietary files and private conversations.
 

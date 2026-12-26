@@ -2,7 +2,7 @@
 
 // Chrome serializes this single function into the original tab's isolated world.
 // There is deliberately no click, submit, keyboard event, or background observer.
-function insertGeminiDraft(expectedUrl, text) {
+async function insertGeminiDraft(expectedUrl, text) {
   if (
     location.origin !== "https://gemini.google.com" ||
     location.href !== expectedUrl ||
@@ -17,28 +17,68 @@ function insertGeminiDraft(expectedUrl, text) {
     "input-area-v2 textarea",
     "rich-textarea textarea",
   ].join(",");
-  const fields = [...document.querySelectorAll(selector)].filter(
-    (el) =>
-      el.getClientRects().length > 0 &&
-      !el.closest('[aria-hidden="true"],[inert]') &&
-      !el.disabled &&
-      !el.readOnly &&
-      el.getAttribute("aria-disabled") !== "true",
-  );
-  if (fields.length !== 1) return "unavailable";
-  const field = fields[0];
+  function usable(el) {
+    if (
+      el.closest(
+        '[aria-hidden="true"],[inert],[hidden],[aria-disabled="true"],[aria-readonly="true"]',
+      ) ||
+      el.matches(":disabled") ||
+      el.readOnly ||
+      (el.tagName !== "TEXTAREA" && !el.isContentEditable) ||
+      ![...el.getClientRects()].some((r) => r.width > 0 && r.height > 0)
+    )
+      return false;
+    if (typeof el.checkVisibility === "function")
+      return el.checkVisibility({
+        checkOpacity: true,
+        checkVisibilityCSS: true,
+        contentVisibilityAuto: true,
+      });
+    for (let node = el; node; node = node.parentElement) {
+      const style = window.getComputedStyle(node);
+      if (
+        style.visibility !== "visible" ||
+        style.opacity === "0" ||
+        style.contentVisibility === "hidden"
+      )
+        return false;
+    }
+    return true;
+  }
+  function onlyEditor() {
+    const fields = [...document.querySelectorAll(selector)].filter(usable);
+    return fields.length === 1 ? fields[0] : null;
+  }
+  const field = onlyEditor();
+  if (!field) return "unavailable";
   const plain = field.tagName === "TEXTAREA";
-  const read = () => (plain ? field.value : field.textContent);
-  const empty = () => !read() && !field.querySelector('img,video,audio,[contenteditable="false"]');
+  const fits = () => !plain || field.maxLength < 0 || text.length <= field.maxLength;
+  function empty() {
+    if (plain) return field.value === "";
+    // Accept one editor placeholder. Multiple blank paragraphs can be a real draft.
+    if (field.textContent || field.querySelector('[contenteditable="false"]')) return false;
+    const nodes = field.childNodes;
+    if (!nodes.length) return true;
+    if (nodes.length !== 1) return false;
+    const first = nodes[0];
+    return (
+      first.nodeName === "BR" ||
+      (first.nodeName === "P" &&
+        (!first.childNodes.length ||
+          (first.childNodes.length === 1 && first.firstChild.nodeName === "BR")))
+    );
+  }
+  const ready = () =>
+    location.href === expectedUrl &&
+    field.isConnected &&
+    document.activeElement === field &&
+    onlyEditor() === field &&
+    fits() &&
+    empty();
   if (!empty()) return "occupied";
+  if (!fits()) return "length";
   field.focus();
-  if (
-    location.href !== expectedUrl ||
-    !field.isConnected ||
-    !empty() ||
-    document.activeElement !== field
-  )
-    return "changed";
+  if (!ready()) return "changed";
   if (plain) {
     field.setRangeText(text, 0, field.value.length, "end");
     field.dispatchEvent(
@@ -49,7 +89,6 @@ function insertGeminiDraft(expectedUrl, text) {
       }),
     );
   } else {
-    if (!field.isContentEditable) return "unavailable";
     const selection = window.getSelection();
     if (!selection) return "unavailable";
     const range = document.createRange();
@@ -58,9 +97,14 @@ function insertGeminiDraft(expectedUrl, text) {
     range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
+    if (!ready() || !selection.isCollapsed || !field.contains(selection.anchorNode))
+      return "changed";
     // Keep the editor's native undo behavior. Never insert HTML or replace a draft.
     document.execCommand("insertText", false, text);
   }
+  // Let pending editor mutations run before claiming success. Never retry a write.
+  await Promise.resolve();
+  if (location.href !== expectedUrl || !field.isConnected || onlyEditor() !== field) return "check";
   const normalized = (s) => s.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ");
   // Paragraph editors encode one logical line per <p>. Chromium's innerText
   // adds blank lines between paragraphs, including each empty placeholder.
@@ -90,6 +134,7 @@ async function returnDraft(source, text) {
       "无法确定唯一的 Gemini 空白输入框。",
     ],
     occupied: ["The Gemini editor already contains a draft.", "Gemini 输入框已有草稿。"],
+    length: ["The reply exceeds this editor's length limit.", "回复超出输入框的长度限制。"],
     empty: ["The reply is empty.", "回复为空。"],
   };
   let result;

@@ -98,7 +98,14 @@ function draftFixture() {
     },
     isContentEditable: true,
     isConnected: true,
-    getClientRects: () => [{}],
+    childNodes: [],
+    maxLength: -1,
+    getClientRects: () => [{ width: 200, height: 40 }],
+    matches() {
+      return !!this.disabled;
+    },
+    contains: (node) => node === field,
+    checkVisibility: () => true,
     closest: () => null,
     getAttribute: () => null,
     querySelector: () => null,
@@ -126,12 +133,19 @@ function draftFixture() {
       field.textContent = text;
     },
   };
-  const window = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) };
+  const window = {
+    getSelection: () => ({
+      removeAllRanges() {},
+      addRange() {},
+      isCollapsed: true,
+      anchorNode: field,
+    }),
+  };
   const chrome = {
     scripting: {
       async executeScript(options) {
         assert.equal(options.target.tabId, 17);
-        return [{ result: options.func(...options.args) }];
+        return [{ result: await options.func(...options.args) }];
       },
     },
     tabs: {
@@ -167,6 +181,67 @@ test("Only plain text enters the original draft, with no submission", async () =
     assert.equal(tag === "DIV" ? field.textContent : field.value, text);
     assert.deepEqual(activated, [17]);
   }
+});
+
+test("Check the editor again after focus, including the target of the rich text selection", async () => {
+  for (const change of ["hidden", "second", "other", "moved", "wrongSelection"]) {
+    const { ctx, field, source, activated } = draftFixture();
+    let writes = 0;
+    ctx.document.execCommand = () => writes++;
+    field.focus = () => {
+      ctx.document.activeElement = field;
+      if (change === "hidden") field.checkVisibility = () => false;
+      if (change === "second") ctx.document.querySelectorAll = () => [field, field];
+      if (change === "other") ctx.document.querySelectorAll = () => [{ ...field }];
+      if (change === "moved") ctx.location.hash = "other";
+      if (change === "wrongSelection") field.contains = () => false;
+    };
+    const [en] = await ctx.returnDraft(source, "sample");
+    assert.match(en, /changed/);
+    assert.equal(writes, 0);
+    assert.equal(activated.length, 0);
+  }
+});
+
+test("Preserve empty paragraphs and reject editors with no visible area", async () => {
+  for (const change of ["paragraphs", "zero", "opacity", "fallback"]) {
+    const { ctx, field, source } = draftFixture();
+    if (change === "paragraphs") field.childNodes = [{ nodeName: "P" }, { nodeName: "P" }];
+    if (change === "zero") field.getClientRects = () => [{ width: 0, height: 12 }];
+    if (change === "opacity") field.checkVisibility = (opts) => !opts.checkOpacity;
+    if (change === "fallback") {
+      delete field.checkVisibility;
+      field.parentElement = {};
+      ctx.window.getComputedStyle = (node) => ({
+        visibility: "visible",
+        opacity: node === field ? "1" : "0",
+      });
+    }
+    const [en] = await ctx.returnDraft(source, "sample");
+    assert.match(en, /already contains|Could not identify/);
+    assert.equal(field.textContent, "");
+  }
+});
+
+test("Honor a textarea limit before dispatch and verify the value after pending mutations", async () => {
+  const { ctx, field, source, activated } = draftFixture();
+  field.tagName = "TEXTAREA";
+  field.value = "";
+  field.maxLength = 4;
+  let events = 0;
+  field.dispatchEvent = () => {
+    events++;
+    queueMicrotask(() => {
+      field.value = "replaced";
+    });
+  };
+  assert.match((await ctx.returnDraft(source, "🦊abc"))[0], /length limit/);
+  assert.equal(field.value, "");
+  assert.equal(events, 0);
+  assert.match((await ctx.returnDraft(source, "🦊ab"))[0], /could not be verified/);
+  assert.equal(field.value, "replaced");
+  assert.equal(events, 1);
+  assert.equal(activated.length, 0);
 });
 
 test("Paragraph editors use one line per paragraph, including empty lines", async () => {
